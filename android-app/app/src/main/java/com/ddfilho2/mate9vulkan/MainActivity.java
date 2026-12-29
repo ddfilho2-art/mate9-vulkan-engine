@@ -416,12 +416,49 @@ public final class MainActivity extends Activity {
             if (driver.isFile()) {
                 tests.append("INFO: driver importado; tamanho=").append(driver.length())
                         .append(" bytes; SHA-256=").append(sha256(driver)).append('\n');
+                long pssBeforeKb = android.os.Debug.getPss();
+                long nativeHeapBeforeBytes = android.os.Debug.getNativeHeapAllocatedSize();
+                long stabilityStartNanos = System.nanoTime();
                 try {
-                    String nativeResult = nativeRunPanvkTests(driver.getAbsolutePath());
-                    tests.append(nativeResult);
+                    String firstCycle = nativeRunPanvkTests(driver.getAbsolutePath());
+                    tests.append("\n--- PANVK INITIALIZATION CYCLE 1/2 ---\n");
+                    tests.append(firstCycle);
+
+                    boolean firstCyclePass =
+                            firstCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
+                            && firstCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
+                            && firstCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
+                            && firstCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.");
+
+                    if (firstCyclePass) {
+                        String secondCycle = nativeRunPanvkTests(driver.getAbsolutePath());
+                        tests.append("\n--- PANVK INITIALIZATION CYCLE 2/2 (REOPEN / CLEANUP) ---\n");
+                        tests.append(secondCycle);
+                        boolean secondCyclePass =
+                                secondCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
+                                && secondCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
+                                && secondCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
+                                && secondCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.");
+                        tests.append(secondCyclePass ? "PASS" : "FAIL")
+                                .append(": second PanVK initialization, compute, graphics and cleanup cycle.\n");
+                    } else {
+                        tests.append("SKIP: second PanVK initialization not attempted because cycle 1 did not pass all stability gates.\n");
+                    }
                 } catch (Throwable error) {
                     tests.append("FAIL: chamada JNI do teste Vulkan: ")
                             .append(describe(error)).append('\n');
+                }
+                long stabilityElapsedMs = (System.nanoTime() - stabilityStartNanos) / 1000000L;
+                long pssAfterKb = android.os.Debug.getPss();
+                long nativeHeapAfterBytes = android.os.Debug.getNativeHeapAllocatedSize();
+                tests.append("Stability suite elapsed: ").append(stabilityElapsedMs).append(" ms\n");
+                tests.append("Process PSS before/after: ").append(pssBeforeKb).append("/")
+                        .append(pssAfterKb).append(" kB (delta ")
+                        .append(pssAfterKb - pssBeforeKb).append(" kB)\n");
+                tests.append("Native heap before/after: ").append(nativeHeapBeforeBytes).append("/")
+                        .append(nativeHeapAfterBytes).append(" bytes (delta ")
+                        .append(nativeHeapAfterBytes - nativeHeapBeforeBytes).append(" bytes)\n");
+                tests.append("Memory deltas are informational; no pass/fail threshold is inferred from one sample.\n");
                 }
             } else {
                 tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
@@ -430,8 +467,8 @@ public final class MainActivity extends Activity {
 
             tests.append("\nTESTES PLANEJADOS PARA AS PRÓXIMAS FASES\n");
             tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\n");
-            tests.append("PENDENTE: sincronização/fences, 300 submissões e encerramento/reabertura do dispositivo.\n");
-            tests.append("PENDENTE: teste limitado de estabilidade/memória e métricas de tempo de GPU/FPS.\n");
+            tests.append("PENDENTE: 300 frames apresentados na tela e recriação do swapchain.\n");
+            tests.append("PENDENTE: soak térmico prolongado e baseline de FPS em janela Android real.\n");
             tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
 
             runOnUiThread(() -> {
