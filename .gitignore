@@ -1,0 +1,16 @@
+diagnostics/output/
+*.log
+.gradle/
+**/build/
+**/.cxx/
+**/local.properties
+*.apk
+*.aab
+*.so
+*.o
+*.a
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
