@@ -37,12 +37,18 @@ ADB is optional. For a computer-side install only, use:
 
     adb install -r app/build/outputs/apk/debug/app-debug.apk
 
-## Run
+## Run the independent engine tests
 
 1. Open Mate 9 Vulkan Diagnostics.
-2. Review the device/build, kernel, CPU, memory, graphics-feature, EGL renderer and system-library report.
-3. Press Testar abertura do Kbase. The app attempts O_RDONLY and O_RDWR open on /dev/mali0 and closes the file descriptors immediately.
-4. Press Salvar relatório TXT and choose Downloads or Documents. Copy and Share remain available too.
+2. Press Importar driver PanVK (.so) and choose a standalone libvulkan_panfrost.so file.
+3. The app checks ELF64/AArch64 format and calculates SHA-256, then stores the driver in private app storage. Import does not activate it.
+4. Press Executar bateria de testes. The app checks Kbase access under the APK UID, opens the imported ICD directly, creates a Vulkan instance/device, tests memory and dispatches a tiny SPIR-V compute shader.
+5. The compute shader must write the exact value 0x12345678 into a GPU buffer. The app waits for a fence, reads the buffer back and compares the value.
+6. Press Salvar relatório TXT and choose Downloads or Documents. Copy and Share remain available too.
+
+No game, emulator, Wine, DXVK or third-party benchmark is used. The factory Vulkan/EGL driver is recorded only as a baseline; it cannot count as a PanVK pass.
+
+The offscreen graphics pixel test and Android surface/swapchain tests are the next gates. They are marked PENDING, not PASS, until implemented.
 
 The Kbase open test is an explicit user action. It does not run automatically when the app opens.
 
