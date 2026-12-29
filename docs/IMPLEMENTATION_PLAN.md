@@ -86,6 +86,22 @@ Source/build review of the currently validated ICD revision:
 
 ### Gate 5B — app-owned Android Vulkan WSI experiment
 
+### Gate 5B-1 — AHardwareBuffer allocation and Vulkan import probe
+
+The experimental APK now has a separate `Testar AHardwareBuffer + importação PanVK` action. It does not replace the known-good Surface CPU-copy test.
+
+Probe sequence:
+- Load the pinned PanVK ICD in the APK process and create a Vulkan 1.1 device with `VK_ANDROID_external_memory_android_hardware_buffer` and `VK_EXT_queue_family_foreign` enabled.
+- Allocate a 64x64 RGBA8 Android `AHardwareBuffer` with GPU color-output, GPU sampled-image and CPU read/write usage.
+- Verify the returned Android descriptor and a CPU write/readback pattern; `AHardwareBuffer_unlock(..., NULL)` forces completion before the next CPU lock.
+- Call `vkGetAndroidHardwareBufferPropertiesANDROID`, create an external-memory RGBA8 `VkImage`, import the same AHB through a dedicated allocation, and bind the memory.
+- Record all failing Vulkan/Android results and the Mesa log tail; release Vulkan and AHB objects on every path.
+
+**Pass criteria:** Android allocation and CPU readback pass; PanVK reports nonzero allocation size and memory type bits; external VkImage creation, AHB memory import, and bind all pass. This is still not Android Surface WSI and does not submit a graphics command to the imported image.
+
+**Device status:** PENDING handset run. APK source/build commit currently includes a successful native compile at `ee15c09`; final synchronized build commit is `037107c` and its Actions run is in progress.
+
+
 Do not merge WSI code into the known-good offscreen branch until it is independently built and tested. Make a separate experimental branch and keep the validated ICD artifact pinned.
 
 Required sub-gates:
