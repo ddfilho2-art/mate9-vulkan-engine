@@ -1,7 +1,9 @@
 #include <jni.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <android/hardware_buffer.h>
 #include <vulkan/vulkan.h>
+#include <vulkan/vulkan_android.h>
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -499,6 +501,437 @@ kbase_probe_done:
     close(fd);
     if (status == 0) reportf("KBASE PROBE RESULT: PASS\n");
     else reportf("KBASE PROBE RESULT: FAIL/BLOCKED\n");
+    return (*env)->NewStringUTF(env, report_buffer);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
+        JNIEnv *env, jclass clazz, jstring driver_path) {
+    (void)clazz;
+    report_length = 0;
+    report_buffer[0] = '\0';
+    reportf("\n============================================================\n");
+    reportf("ANDROID HARDWARE BUFFER / PANVK IMPORT PROBE\n");
+    reportf("============================================================\n");
+    reportf("Process UID: %u\n", (unsigned)getuid());
+
+    if (driver_path == NULL) {
+        reportf("BLOCKED: import the PanVK ICD before running this probe.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+
+    const char *path = (*env)->GetStringUTFChars(env, driver_path, NULL);
+    if (path == NULL) {
+        reportf("FAIL: could not read driver path from Java.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+
+    char mesa_log_path[1024];
+    int log_len = snprintf(mesa_log_path, sizeof(mesa_log_path), "%s.ahb.mesa.log", path);
+    if (log_len > 0 && (size_t)log_len < sizeof(mesa_log_path)) {
+        unlink(mesa_log_path);
+        setenv("MESA_LOG_FILE", mesa_log_path, 1);
+        setenv("MESA_LOG_LEVEL", "debug", 1);
+        setenv("PANVK_DEBUG", "startup", 1);
+    } else {
+        mesa_log_path[0] = '\0';
+    }
+
+    reportf("Driver path: %s\n", path);
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL) {
+        const char *error = dlerror();
+        reportf("FAIL: ICD dlopen: %s\n", error ? error : "unknown linker error");
+        goto ahb_probe_return;
+    }
+    reportf("PASS: PanVK ICD loaded in app UID.\n");
+
+    PFN_vkIcdGetInstanceProcAddr icd_gipa =
+            (PFN_vkIcdGetInstanceProcAddr)load_symbol(library, "vk_icdGetInstanceProcAddr");
+    if (icd_gipa == NULL) {
+        reportf("FAIL: vk_icdGetInstanceProcAddr unavailable.\n");
+        goto ahb_probe_close_library;
+    }
+    PFN_vkCreateInstance create_instance =
+            (PFN_vkCreateInstance)icd_gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    if (create_instance == NULL) {
+        reportf("FAIL: vkCreateInstance entrypoint unavailable.\n");
+        goto ahb_probe_close_library;
+    }
+
+    VkApplicationInfo app_info = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName = "Mate9 AHardwareBuffer Probe",
+        .applicationVersion = 1,
+        .pEngineName = "Mate9 Vulkan Engine",
+        .engineVersion = 1,
+        .apiVersion = VK_API_VERSION_1_0,
+    };
+    VkInstanceCreateInfo instance_info = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app_info,
+    };
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory image_memory = VK_NULL_HANDLE;
+    AHardwareBuffer *ahb = NULL;
+    int device_created = 0;
+    VkResult vk_result = create_instance(&instance_info, NULL, &instance);
+    if (vk_result != VK_SUCCESS) {
+        reportf("FAIL: vkCreateInstance: %s (%d).\n", vk_result_name(vk_result), vk_result);
+        goto ahb_probe_close_library;
+    }
+    reportf("PASS: Vulkan instance created.\n");
+
+    PFN_vkEnumeratePhysicalDevices enumerate_physical_devices =
+            (PFN_vkEnumeratePhysicalDevices)icd_gipa(instance, "vkEnumeratePhysicalDevices");
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties get_queue_families =
+            (PFN_vkGetPhysicalDeviceQueueFamilyProperties)icd_gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    PFN_vkEnumerateDeviceExtensionProperties enumerate_device_extensions =
+            (PFN_vkEnumerateDeviceExtensionProperties)icd_gipa(instance, "vkEnumerateDeviceExtensionProperties");
+    PFN_vkCreateDevice create_device =
+            (PFN_vkCreateDevice)icd_gipa(instance, "vkCreateDevice");
+    PFN_vkDestroyInstance destroy_instance =
+            (PFN_vkDestroyInstance)icd_gipa(instance, "vkDestroyInstance");
+    PFN_vkGetDeviceProcAddr get_device_proc_addr =
+            (PFN_vkGetDeviceProcAddr)icd_gipa(instance, "vkGetDeviceProcAddr");
+    if (!enumerate_physical_devices || !get_queue_families || !enumerate_device_extensions
+            || !create_device || !destroy_instance || !get_device_proc_addr) {
+        reportf("FAIL: required Vulkan instance entrypoint missing.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    uint32_t physical_count = 0;
+    vk_result = enumerate_physical_devices(instance, &physical_count, NULL);
+    if (vk_result != VK_SUCCESS || physical_count == 0) {
+        reportf("FAIL: physical-device enumeration: %s, count=%u.\n",
+                vk_result_name(vk_result), physical_count);
+        goto ahb_probe_cleanup;
+    }
+    VkPhysicalDevice physicals[8];
+    if (physical_count > 8) physical_count = 8;
+    vk_result = enumerate_physical_devices(instance, &physical_count, physicals);
+    if (vk_result != VK_SUCCESS || physical_count == 0) {
+        reportf("FAIL: physical-device handles unavailable.\n");
+        goto ahb_probe_cleanup;
+    }
+    PFN_vkGetPhysicalDeviceProperties get_properties =
+            (PFN_vkGetPhysicalDeviceProperties)icd_gipa(instance, "vkGetPhysicalDeviceProperties");
+    if (!get_properties) {
+        reportf("FAIL: vkGetPhysicalDeviceProperties unavailable.\n");
+        goto ahb_probe_cleanup;
+    }
+    VkPhysicalDeviceProperties gpu_properties;
+    memset(&gpu_properties, 0, sizeof(gpu_properties));
+    get_properties(physicals[0], &gpu_properties);
+    reportf("GPU: %s (deviceID=0x%08x)\n",
+            gpu_properties.deviceName, gpu_properties.deviceID);
+
+    uint32_t extension_count = 0;
+    vk_result = enumerate_device_extensions(physicals[0], NULL, &extension_count, NULL);
+    if (vk_result != VK_SUCCESS || extension_count == 0 || extension_count > 512) {
+        reportf("FAIL: device extension query: %s, count=%u.\n",
+                vk_result_name(vk_result), extension_count);
+        goto ahb_probe_cleanup;
+    }
+    VkExtensionProperties *extensions =
+            (VkExtensionProperties *)calloc(extension_count, sizeof(*extensions));
+    if (!extensions) {
+        reportf("FAIL: extension-list allocation failed.\n");
+        goto ahb_probe_cleanup;
+    }
+    vk_result = enumerate_device_extensions(physicals[0], NULL, &extension_count, extensions);
+    int ahb_extension_found = 0;
+    if (vk_result == VK_SUCCESS) {
+        for (uint32_t i = 0; i < extension_count; i++) {
+            if (strcmp(extensions[i].extensionName,
+                    VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0) {
+                ahb_extension_found = 1;
+                break;
+            }
+        }
+    }
+    free(extensions);
+    if (!ahb_extension_found) {
+        reportf("BLOCKED: device does not advertise %s.\n",
+                VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: %s advertised.\n",
+            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+
+    uint32_t family_count = 0;
+    get_queue_families(physicals[0], &family_count, NULL);
+    if (family_count == 0 || family_count > 64) {
+        reportf("FAIL: no usable Vulkan queue families.\n");
+        goto ahb_probe_cleanup;
+    }
+    VkQueueFamilyProperties families[64];
+    memset(families, 0, sizeof(families));
+    get_queue_families(physicals[0], &family_count, families);
+    uint32_t queue_family = UINT32_MAX;
+    for (uint32_t i = 0; i < family_count; i++) {
+        if (families[i].queueCount > 0
+                && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+            queue_family = i;
+            break;
+        }
+    }
+    if (queue_family == UINT32_MAX) {
+        reportf("FAIL: no graphics queue family.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    const char *enabled_extensions[] = {
+        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME
+    };
+    float queue_priority = 1.0f;
+    VkDeviceQueueCreateInfo queue_info = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = queue_family,
+        .queueCount = 1,
+        .pQueuePriorities = &queue_priority,
+    };
+    VkDeviceCreateInfo device_info = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1,
+        .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = 1,
+        .ppEnabledExtensionNames = enabled_extensions,
+    };
+    vk_result = create_device(physicals[0], &device_info, NULL, &device);
+    if (vk_result != VK_SUCCESS) {
+        reportf("FAIL: vkCreateDevice with AHB extension: %s (%d).\n",
+                vk_result_name(vk_result), vk_result);
+        goto ahb_probe_cleanup;
+    }
+    device_created = 1;
+    reportf("PASS: Vulkan graphics device created with AHB extension.\n");
+
+    PFN_vkDestroyDevice destroy_device =
+            (PFN_vkDestroyDevice)get_device_proc_addr(device, "vkDestroyDevice");
+    PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_ahb_properties =
+            (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)get_device_proc_addr(
+                    device, "vkGetAndroidHardwareBufferPropertiesANDROID");
+    PFN_vkCreateImage create_image =
+            (PFN_vkCreateImage)get_device_proc_addr(device, "vkCreateImage");
+    PFN_vkGetImageMemoryRequirements get_image_memory_requirements =
+            (PFN_vkGetImageMemoryRequirements)get_device_proc_addr(device, "vkGetImageMemoryRequirements");
+    PFN_vkAllocateMemory allocate_memory =
+            (PFN_vkAllocateMemory)get_device_proc_addr(device, "vkAllocateMemory");
+    PFN_vkBindImageMemory bind_image_memory =
+            (PFN_vkBindImageMemory)get_device_proc_addr(device, "vkBindImageMemory");
+    PFN_vkDestroyImage destroy_image =
+            (PFN_vkDestroyImage)get_device_proc_addr(device, "vkDestroyImage");
+    PFN_vkFreeMemory free_memory =
+            (PFN_vkFreeMemory)get_device_proc_addr(device, "vkFreeMemory");
+    PFN_vkDeviceWaitIdle device_wait_idle =
+            (PFN_vkDeviceWaitIdle)get_device_proc_addr(device, "vkDeviceWaitIdle");
+    if (!destroy_device || !get_ahb_properties || !create_image
+            || !get_image_memory_requirements || !allocate_memory
+            || !bind_image_memory || !destroy_image || !free_memory) {
+        reportf("FAIL: required Vulkan AHB/image entrypoint missing.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    AHardwareBuffer_Desc ahb_desc = {
+        .width = 64,
+        .height = 64,
+        .layers = 1,
+        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+        .usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT
+               | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
+               | AHARDWAREBUFFER_USAGE_CPU_READ_RARELY
+               | AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,
+    };
+    int ahb_result = AHardwareBuffer_allocate(&ahb_desc, &ahb);
+    if (ahb_result != 0 || ahb == NULL) {
+        reportf("FAIL: AHardwareBuffer_allocate returned %d.\n", ahb_result);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: Android allocated a 64x64 RGBA8 AHardwareBuffer.\n");
+
+    AHardwareBuffer_Desc actual_desc;
+    memset(&actual_desc, 0, sizeof(actual_desc));
+    AHardwareBuffer_describe(ahb, &actual_desc);
+    reportf("AHB description: %ux%u layers=%u format=%u stride=%u usage=0x%llx.\n",
+            actual_desc.width, actual_desc.height, actual_desc.layers,
+            actual_desc.format, actual_desc.stride,
+            (unsigned long long)actual_desc.usage);
+    if (actual_desc.width != 64 || actual_desc.height != 64
+            || actual_desc.layers != 1
+            || actual_desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+            || actual_desc.stride < actual_desc.width) {
+        reportf("FAIL: Android returned an unexpected AHardwareBuffer layout.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    void *cpu_pixels = NULL;
+    ahb_result = AHardwareBuffer_lock(ahb,
+            AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, -1, NULL, &cpu_pixels);
+    if (ahb_result != 0 || cpu_pixels == NULL) {
+        reportf("FAIL: AHardwareBuffer_lock(CPU_WRITE) returned %d.\n", ahb_result);
+        goto ahb_probe_cleanup;
+    }
+    uint8_t *pixel_bytes = (uint8_t *)cpu_pixels;
+    for (uint32_t y = 0; y < actual_desc.height; y++) {
+        uint8_t *row = pixel_bytes + (size_t)y * actual_desc.stride * 4u;
+        memset(row, 0, (size_t)actual_desc.width * 4u);
+    }
+    uint8_t *center = pixel_bytes
+            + ((size_t)(actual_desc.height / 2u) * actual_desc.stride
+               + actual_desc.width / 2u) * 4u;
+    center[0] = 26; center[1] = 204; center[2] = 51; center[3] = 255;
+    int32_t unlock_fence = -1;
+    ahb_result = AHardwareBuffer_unlock(ahb, &unlock_fence);
+    if (unlock_fence >= 0) close(unlock_fence);
+    if (ahb_result != 0) {
+        reportf("FAIL: AHardwareBuffer_unlock after CPU write returned %d.\n", ahb_result);
+        goto ahb_probe_cleanup;
+    }
+    ahb_result = AHardwareBuffer_lock(ahb,
+            AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1, NULL, &cpu_pixels);
+    if (ahb_result != 0 || cpu_pixels == NULL) {
+        reportf("FAIL: AHardwareBuffer_lock(CPU_READ) returned %d.\n", ahb_result);
+        goto ahb_probe_cleanup;
+    }
+    pixel_bytes = (uint8_t *)cpu_pixels;
+    center = pixel_bytes
+            + ((size_t)(actual_desc.height / 2u) * actual_desc.stride
+               + actual_desc.width / 2u) * 4u;
+    int pixel_match = center[0] == 26 && center[1] == 204
+            && center[2] == 51 && center[3] == 255;
+    unlock_fence = -1;
+    ahb_result = AHardwareBuffer_unlock(ahb, &unlock_fence);
+    if (unlock_fence >= 0) close(unlock_fence);
+    if (ahb_result != 0 || !pixel_match) {
+        reportf("FAIL: AHB CPU readback: unlock=%d RGBA=(%u,%u,%u,%u).\n",
+                ahb_result, center[0], center[1], center[2], center[3]);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: AHB CPU write/readback matched RGBA=(26,204,51,255).\n");
+
+    VkAndroidHardwareBufferPropertiesANDROID ahb_properties = {
+        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
+    };
+    vk_result = get_ahb_properties(device, ahb, &ahb_properties);
+    if (vk_result != VK_SUCCESS) {
+        reportf("FAIL: vkGetAndroidHardwareBufferPropertiesANDROID: %s (%d).\n",
+                vk_result_name(vk_result), vk_result);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: PanVK queried AHB properties: allocationSize=%llu memoryTypeBits=0x%x.\n",
+            (unsigned long long)ahb_properties.allocationSize,
+            ahb_properties.memoryTypeBits);
+    if (ahb_properties.allocationSize == 0 || ahb_properties.memoryTypeBits == 0) {
+        reportf("FAIL: PanVK returned empty AHB allocation properties.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    VkExternalMemoryImageCreateInfo external_image = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+    };
+    VkImageCreateInfo image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .pNext = &external_image,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = {64, 64, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    vk_result = create_image(device, &image_info, NULL, &image);
+    if (vk_result != VK_SUCCESS) {
+        reportf("FAIL: vkCreateImage for external AHB: %s (%d).\n",
+                vk_result_name(vk_result), vk_result);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: PanVK created an external-memory RGBA8 VkImage.\n");
+
+    VkMemoryRequirements memory_requirements;
+    memset(&memory_requirements, 0, sizeof(memory_requirements));
+    get_image_memory_requirements(device, image, &memory_requirements);
+    uint32_t compatible_bits = memory_requirements.memoryTypeBits
+            & ahb_properties.memoryTypeBits;
+    uint32_t memory_type = UINT32_MAX;
+    for (uint32_t i = 0; i < 32; i++) {
+        if (compatible_bits & (1u << i)) {
+            memory_type = i;
+            break;
+        }
+    }
+    reportf("AHB image memory requirements: size=%llu alignment=%llu reqBits=0x%x compatibleBits=0x%x.\n",
+            (unsigned long long)memory_requirements.size,
+            (unsigned long long)memory_requirements.alignment,
+            memory_requirements.memoryTypeBits, compatible_bits);
+    if (memory_type == UINT32_MAX) {
+        reportf("FAIL: no common Vulkan memory type for the AHB and image.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    VkImportAndroidHardwareBufferInfoANDROID import_info = {
+        .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+        .buffer = ahb,
+    };
+    VkMemoryDedicatedAllocateInfo dedicated_info = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+        .pNext = &import_info,
+        .image = image,
+    };
+    VkMemoryAllocateInfo allocation_info = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = &dedicated_info,
+        .allocationSize = ahb_properties.allocationSize,
+        .memoryTypeIndex = memory_type,
+    };
+    vk_result = allocate_memory(device, &allocation_info, NULL, &image_memory);
+    if (vk_result != VK_SUCCESS) {
+        reportf("FAIL: vkAllocateMemory(import AHB): %s (%d).\n",
+                vk_result_name(vk_result), vk_result);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: PanVK imported the Android AHardwareBuffer into VkDeviceMemory.\n");
+
+    vk_result = bind_image_memory(device, image, image_memory, 0);
+    if (vk_result != VK_SUCCESS) {
+        reportf("FAIL: vkBindImageMemory(AHB): %s (%d).\n",
+                vk_result_name(vk_result), vk_result);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: AHB-backed VkImage memory bound successfully.\n");
+    reportf("AHB IMPORT PROBE RESULT: PASS\n");
+
+ahb_probe_cleanup:
+    if (device_created && device_wait_idle) device_wait_idle(device);
+    if (image != VK_NULL_HANDLE && destroy_image)
+        destroy_image(device, image, NULL);
+    if (image_memory != VK_NULL_HANDLE && free_memory)
+        free_memory(device, image_memory, NULL);
+    if (device_created && destroy_device) destroy_device(device, NULL);
+    if (instance != VK_NULL_HANDLE) destroy_instance(instance, NULL);
+    if (ahb != NULL) AHardwareBuffer_release(ahb);
+    if (library != NULL) {
+        append_mesa_log_tail(mesa_log_path);
+        dlclose(library);
+    }
+ahb_probe_close_library:
+    if (library != NULL) {
+        /* The cleanup path above may already have closed the ICD. */
+    }
+    if (mesa_log_path[0]) {
+        unsetenv("MESA_LOG_FILE");
+        unsetenv("MESA_LOG_LEVEL");
+        unsetenv("PANVK_DEBUG");
+    }
+ahb_probe_return:
+    (*env)->ReleaseStringUTFChars(env, driver_path, path);
     return (*env)->NewStringUTF(env, report_buffer);
 }
 
