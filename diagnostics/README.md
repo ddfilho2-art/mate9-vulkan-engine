@@ -1,4 +1,6 @@
-# Coleta inicial de diagnóstico
+# Coleta complementar via ADB
+
+O caminho principal é o APK em `android-app/`: ele roda no UID real do aplicativo e salva um TXT no próprio aparelho. Use este script somente como coleta adicional ou quando o APK ainda não estiver disponível.
 
 Execute a partir da raiz do repositório em um Windows com Android Platform Tools instalado:
 
