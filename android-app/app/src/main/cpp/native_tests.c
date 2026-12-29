@@ -1156,6 +1156,10 @@ cleanup:
             PFN_vkUnmapMemory unmap_fn = (PFN_vkUnmapMemory)gdpa(device, "vkUnmapMemory");
             if (unmap_fn != NULL) unmap_fn(device, readback_memory);
         }
+        if (graphics_pipeline != VK_NULL_HANDLE) {
+            PFN_vkDestroyPipeline destroy_fn = (PFN_vkDestroyPipeline)gdpa(device, "vkDestroyPipeline");
+            if (destroy_fn != NULL) destroy_fn(device, graphics_pipeline, NULL);
+        }
         if (offscreen_framebuffer != VK_NULL_HANDLE) {
             PFN_vkDestroyFramebuffer destroy_fn = (PFN_vkDestroyFramebuffer)gdpa(device, "vkDestroyFramebuffer");
             if (destroy_fn != NULL) destroy_fn(device, offscreen_framebuffer, NULL);
@@ -1167,10 +1171,6 @@ cleanup:
         if (offscreen_image_view != VK_NULL_HANDLE) {
             PFN_vkDestroyImageView destroy_fn = (PFN_vkDestroyImageView)gdpa(device, "vkDestroyImageView");
             if (destroy_fn != NULL) destroy_fn(device, offscreen_image_view, NULL);
-        }
-        if (graphics_pipeline != VK_NULL_HANDLE) {
-            PFN_vkDestroyPipeline destroy_fn = (PFN_vkDestroyPipeline)gdpa(device, "vkDestroyPipeline");
-            if (destroy_fn != NULL) destroy_fn(device, graphics_pipeline, NULL);
         }
         if (offscreen_vertex_shader != VK_NULL_HANDLE) {
             PFN_vkDestroyShaderModule destroy_fn = (PFN_vkDestroyShaderModule)gdpa(device, "vkDestroyShaderModule");
