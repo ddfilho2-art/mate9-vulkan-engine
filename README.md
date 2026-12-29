@@ -61,7 +61,7 @@ O relatório do ADB representa o contexto do usuário `shell`. A etapa seguinte 
 - `scripts/`: coleta e validação no host.
 - `diagnostics/`: instruções e relatórios locais (saídas não são versionadas).
 - `docs/`: arquitetura, decisões técnicas e critérios de aceite.
-- `android-app/`: aplicativo de diagnóstico/bring-up, a ser criado após a identificação da UAPI.
+- `android-app/`: APK de diagnóstico para Android 9, com teste de acesso ao Kbase pelo UID do aplicativo.
 - `runtime/`: integração do driver e runtime de jogos, após os gates de compatibilidade.
 
 ## Regras de segurança do projeto
