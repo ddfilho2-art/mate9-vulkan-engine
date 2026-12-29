@@ -2,6 +2,7 @@ package com.ddfilho2.mate9vulkan;
 
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ContentResolver;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.os.Build;
@@ -24,6 +25,8 @@ import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -31,9 +34,16 @@ import java.io.RandomAccessFile;
 import java.io.OutputStream;
 import java.util.Date;
 import java.util.Locale;
+import java.security.MessageDigest;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_CREATE_REPORT = 701;
+    private static final int REQUEST_IMPORT_DRIVER = 702;
+    private static native String nativeRunPanvkTests(String driverPath);
+
+    static {
+        System.loadLibrary("mate9vk");
+    }
     private TextView reportView;
     private String report = "";
 
@@ -58,6 +68,8 @@ public final class MainActivity extends Activity {
         root.addView(warning);
 
         addButton(root, "Atualizar informações", v -> refresh());
+        addButton(root, "Importar driver PanVK (.so)", v -> importPanvkDriver());
+        addButton(root, "Executar bateria de testes", v -> runSelfTests());
         addButton(root, "Testar abertura do Kbase", v -> testKbase());
         addButton(root, "Salvar relatório TXT", v -> saveReport());
         addButton(root, "Copiar relatório", v -> copyReport());
@@ -190,6 +202,192 @@ public final class MainActivity extends Activity {
     }
 
 
+
+    private File getImportedDriverFile() {
+        File directory = new File(getFilesDir(), "drivers");
+        return new File(directory, "libvulkan_panfrost.so");
+    }
+
+    private void importPanvkDriver() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_TITLE, "Selecione libvulkan_panfrost.so");
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_DRIVER);
+        } catch (Throwable error) {
+            Toast.makeText(this, "Não foi possível abrir o seletor: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void importDriverFromUri(Uri uri) {
+        File directory = new File(getFilesDir(), "drivers");
+        if (!directory.exists() && !directory.mkdirs()) {
+            Toast.makeText(this, "Não foi possível criar a pasta privada do driver.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        File destination = getImportedDriverFile();
+        File temporary = new File(directory, "libvulkan_panfrost.so.part");
+        long copied = 0;
+        try (InputStream input = getContentResolver().openInputStream(uri);
+             FileOutputStream output = new FileOutputStream(temporary)) {
+            if (input == null) throw new IOException("Não foi possível abrir o arquivo selecionado.");
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                copied += count;
+                if (copied > 180L * 1024L * 1024L) {
+                    throw new IOException("O arquivo excede o limite seguro de 180 MiB.");
+                }
+                output.write(buffer, 0, count);
+            }
+            output.flush();
+        } catch (Throwable error) {
+            temporary.delete();
+            Toast.makeText(this, "Falha ao importar driver: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        try (RandomAccessFile elf = new RandomAccessFile(temporary, "r")) {
+            if (elf.length() < 64) throw new IOException("Arquivo muito pequeno para ser uma biblioteca ELF.");
+            byte[] header = new byte[20];
+            elf.readFully(header);
+            boolean validElf64Arm64 = header[0] == 0x7f && header[1] == 'E'
+                    && header[2] == 'L' && header[3] == 'F'
+                    && header[4] == 2 && header[5] == 1
+                    && header[18] == (byte) 0xb7 && header[19] == 0;
+            if (!validElf64Arm64) {
+                throw new IOException("O arquivo não é ELF64 AArch64 (ARM64). O driver não foi instalado.");
+            }
+        } catch (Throwable error) {
+            temporary.delete();
+            Toast.makeText(this, "Driver rejeitado: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (destination.exists() && !destination.delete()) {
+            temporary.delete();
+            Toast.makeText(this, "Não foi possível substituir o driver anterior.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!temporary.renameTo(destination)) {
+            temporary.delete();
+            Toast.makeText(this, "Não foi possível finalizar a importação do driver.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        String hash = sha256(destination);
+        String entry = "\n\nPANVK DRIVER IMPORT\nPath: " + destination.getAbsolutePath()
+                + "\nSize: " + destination.length() + " bytes"
+                + "\nSHA-256: " + hash
+                + "\nELF check: PASS (ELF64 / AArch64)"
+                + "\nNota: a importação não carrega nem ativa o driver. Use Executar bateria de testes.\n";
+        appendReport(entry);
+        Toast.makeText(this, "Driver importado e verificado. Ainda não foi carregado.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private static String sha256(File file) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream input = new FileInputStream(file)) {
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+            }
+            StringBuilder result = new StringBuilder();
+            for (byte value : digest.digest()) result.append(String.format(Locale.ROOT, "%02x", value));
+            return result.toString();
+        } catch (Throwable error) {
+            return "unavailable: " + describe(error);
+        }
+    }
+
+    private void runSelfTests() {
+        Toast.makeText(this, "Executando testes do motor, sem jogos ou emuladores.",
+                Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            StringBuilder tests = new StringBuilder();
+            tests.append("\n\n============================================================\n");
+            tests.append("MATE 9 VULKAN ENGINE - TESTE INDEPENDENTE\n");
+            tests.append("============================================================\n");
+            tests.append("Timestamp: ").append(new Date()).append('\n');
+            tests.append("App UID: ").append(Process.myUid()).append('\n');
+
+            boolean arm64 = false;
+            for (String abi : Build.SUPPORTED_ABIS) {
+                if ("arm64-v8a".equals(abi)) arm64 = true;
+            }
+            tests.append(arm64 ? "PASS" : "FAIL")
+                    .append(": ABI arm64-v8a: ").append(join(Build.SUPPORTED_ABIS)).append('\n');
+            tests.append(Build.VERSION.SDK_INT >= 28 ? "PASS" : "FAIL")
+                    .append(": Android API ").append(Build.VERSION.SDK_INT).append('\n');
+
+            File kbase = new File("/dev/mali0");
+            tests.append(kbase.exists() ? "PASS" : "BLOCKED")
+                    .append(": nó /dev/mali0 ")
+                    .append(kbase.exists() ? "existe" : "não encontrado ou oculto pelo sistema")
+                    .append('\n');
+
+            if (kbase.exists()) {
+                try (FileInputStream ignored = new FileInputStream(kbase)) {
+                    tests.append("PASS: Kbase open O_RDONLY pelo UID do APK.\n");
+                } catch (Throwable error) {
+                    tests.append("FAIL: Kbase open O_RDONLY: ").append(describe(error)).append('\n');
+                }
+                try (RandomAccessFile ignored = new RandomAccessFile(kbase, "rw")) {
+                    tests.append("PASS: Kbase open O_RDWR pelo UID do APK (nenhum dado escrito).\n");
+                } catch (Throwable error) {
+                    tests.append("FAIL: Kbase open O_RDWR: ").append(describe(error)).append('\n');
+                }
+            } else {
+                tests.append("BLOCKED: teste de abertura Kbase não executado.\n");
+            }
+
+            File driver = getImportedDriverFile();
+            if (driver.isFile()) {
+                tests.append("INFO: driver importado; tamanho=").append(driver.length())
+                        .append(" bytes; SHA-256=").append(sha256(driver)).append('\n');
+                try {
+                    String nativeResult = nativeRunPanvkTests(driver.getAbsolutePath());
+                    tests.append(nativeResult);
+                } catch (Throwable error) {
+                    tests.append("FAIL: chamada JNI do teste Vulkan: ")
+                            .append(describe(error)).append('\n');
+                }
+            } else {
+                tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
+                tests.append("A GPU/EGL do sistema será registrada como referência, mas não contará como aprovação do PanVK.\n");
+            }
+
+            tests.append("\nTESTES PLANEJADOS PARA AS PRÓXIMAS FASES\n");
+            tests.append("PENDENTE: renderização gráfica offscreen RGBA8 com leitura e comparação de pixels.\n");
+            tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\n");
+            tests.append("PENDENTE: sincronização/fences, 300 submissões e encerramento/reabertura do dispositivo.\n");
+            tests.append("PENDENTE: teste limitado de estabilidade/memória e métricas de tempo de GPU/FPS.\n");
+            tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
+
+            runOnUiThread(() -> {
+                appendReport(tests.toString());
+                Toast.makeText(this, "Bateria de testes concluída. Salve o TXT.",
+                        Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-engine-selftest").start();
+    }
+
+    private void appendReport(String text) {
+        report += text;
+        if (reportView != null) reportView.setText(report);
+    }
+
     private void saveReport() {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -206,17 +404,21 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_CREATE_REPORT || resultCode != RESULT_OK
-                || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+
         Uri uri = data.getData();
-        try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
-            if (output == null) throw new IOException("The selected document provider returned no output stream");
-            output.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            output.flush();
-            Toast.makeText(this, "Relatório TXT salvo.", Toast.LENGTH_LONG).show();
-        } catch (Throwable error) {
-            Toast.makeText(this, "Falha ao salvar TXT: " + describe(error),
-                    Toast.LENGTH_LONG).show();
+        if (requestCode == REQUEST_CREATE_REPORT) {
+            try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new IOException("The selected document provider returned no output stream");
+                output.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                output.flush();
+                Toast.makeText(this, "Relatório TXT salvo.", Toast.LENGTH_LONG).show();
+            } catch (Throwable error) {
+                Toast.makeText(this, "Falha ao salvar TXT: " + describe(error),
+                        Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == REQUEST_IMPORT_DRIVER) {
+            importDriverFromUri(uri);
         }
     }
 
@@ -321,8 +523,7 @@ public final class MainActivity extends Activity {
         }
 
         result.append("END KBASE OPEN TEST\n");
-        report += result.toString();
-        reportView.setText(report);
+        appendReport(result.toString());
     }
 
     private void copyReport() {
