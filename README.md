@@ -44,17 +44,18 @@ Nenhum desses projetos será copiado integralmente sem análise de licença, dep
 
 ## Primeira atividade no aparelho
 
-Pré-requisitos: Windows com Android Platform Tools (`adb`), depuração USB habilitada e computador autorizado no telefone.
+**O caminho principal é instalar o APK, sem ADB:**
 
-Execute no PowerShell, a partir da raiz deste repositório:
+1. Na aba Actions deste repositório, abra a execução mais recente de `Build Mate 9 diagnostic APK`.
+2. Baixe o artefato `mate9-vulkan-diagnostics-apk` e extraia `app-debug.apk`.
+3. Transfira o APK ao Mate 9 e abra-o pelo gerenciador de arquivos ou navegador.
+4. Autorize a instalação dessa fonte quando o Android solicitar.
+5. Abra `Mate 9 Vulkan Diagnostics`, revise os dados e toque em `Testar abertura do Kbase`.
+6. Toque em `Salvar relatório TXT` e escolha Downloads ou Documentos. Anexe o arquivo nesta conversa.
 
-```powershell
-.\scripts\collect-mate9-diagnostics.ps1
-```
+O APK usa minSdk/targetSdk 28, não pede permissões especiais e não precisa de ADB para instalar ou executar. O teste do Kbase abre e fecha `/dev/mali0`, sem leitura, escrita, ioctl ou alteração de permissões.
 
-O relatório será gravado em `diagnostics/output/`. Anexe o TXT gerado nesta conversa ou abra uma issue privada com o resultado. O script é somente leitura: não altera propriedades, permissões, arquivos, partições ou firmware.
-
-O relatório do ADB representa o contexto do usuário `shell`. A etapa seguinte fará uma verificação separada sob o UID de um APK, que é a evidência necessária para decidir se PanVK pode abrir `/dev/mali0` sem root.
+O script PowerShell em `scripts/collect-mate9-diagnostics.ps1` é uma alternativa complementar para quem tiver ADB configurado. Ele coleta informações adicionais como usuário `shell`, mas não substitui o teste feito pelo UID do próprio aplicativo.
 
 ## Estrutura
 
