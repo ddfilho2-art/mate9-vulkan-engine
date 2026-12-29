@@ -1,0 +1,86 @@
+name: Build PanVK driver for Android 9
+
+on:
+  push:
+    branches: ["main", "bringup/**"]
+    paths:
+      - "scripts/build-panvk-driver-api28.sh"
+      - "sources.lock.json"
+      - ".github/workflows/build-panvk-driver-api28.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: build-panvk-api28-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-panvk:
+    name: Build pinned PanVK for API 28 / ARM64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out Mate 9 Vulkan Engine
+        uses: actions/checkout@v4
+
+      - name: Check out pinned PanVK source
+        uses: actions/checkout@v4
+        with:
+          repository: JimVulkan/mali-panvk
+          ref: f43437501d8cd8c0733327adaf87d818d86ce64b
+          path: work/panvk
+
+      - name: Install LLVM 21 and build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gnupg software-properties-common
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 21
+          sudo apt-get update
+          sudo apt-get install -y \
+            llvm-21-dev libclang-21-dev clang-21 lld-21 \
+            libclc-21-dev libllvmspirvlib-21-dev \
+            glslang-tools ninja-build pkg-config \
+            python3 python3-venv unzip zip \
+            libexpat1-dev zlib1g-dev
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+
+      - name: Install Android NDK r29
+        shell: bash
+        run: |
+          sdkmanager --install "ndk;29.0.14206865"
+          test -x "$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+
+      - name: Install Python build tools
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/panvk-venv"
+          "$RUNNER_TEMP/panvk-venv/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/panvk-venv/bin/pip" install "meson>=1.4.0" mako packaging pyyaml ninja
+
+      - name: Build and statically validate PanVK
+        shell: bash
+        env:
+          PANVK_EXPECTED_COMMIT: f43437501d8cd8c0733327adaf87d818d86ce64b
+        run: |
+          export PATH="$RUNNER_TEMP/panvk-venv/bin:/usr/lib/llvm-21/bin:$PATH"
+          ./scripts/build-panvk-driver-api28.sh \
+            "$GITHUB_WORKSPACE/work/panvk" \
+            "$ANDROID_HOME/ndk/29.0.14206865" \
+            "$GITHUB_WORKSPACE/out/panvk-api28"
+
+      - name: Upload API 28 PanVK package and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: mate9-panvk-api28-arm64
+          path: out/panvk-api28/*
+          if-no-files-found: error
+          retention-days: 21
