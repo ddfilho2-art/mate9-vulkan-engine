@@ -43,7 +43,7 @@ The profile must be selected using the observed tuple:
 
 The Android marketing string "Mali-G71" alone is insufficient. Two phones with the same GPU family may ship incompatible Kbase versions, different ioctl layouts, SELinux labels or device-node permissions.
 
-A crucial distinction: a successful ADB shell check only tests the ADB shell UID. It does not prove that a normal application UID can open /dev/mali0. The first report will establish presence, owner/group/mode and shell-level access. A small diagnostic APK will later test the same operation from its own UID, without attempting to modify the node.
+A crucial distinction: a successful ADB shell check only tests the ADB shell UID. It does not prove that a normal application UID can open /dev/mali0. The diagnostic APK now performs the decisive open/close test under its own app UID. The ADB collector is optional and complementary.
 
 ## 4. Android 9 / API 28 compatibility
 
