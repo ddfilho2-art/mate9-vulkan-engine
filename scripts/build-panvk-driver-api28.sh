@@ -37,10 +37,112 @@ grep -q 'aarch64-linux-android28-clang' build.sh || die "API 28 compiler substit
 grep -q 'platform-sdk-version=28' build.sh || die "API 28 Meson platform substitution did not apply."
 grep -q "'minApi': 28" android/package.py || die "API 28 package metadata substitution did not apply."
 
+# API 28 app-process bring-up: Mesa's android-stub target normally emits private
+# libhardware.so/libsync.so DT_NEEDED entries. These are not public NDK libraries
+# and cannot be loaded from an ordinary Android app namespace. Fold only those two
+# fallback functions into the ICD; they return ENOSYS so WSI/sync-fence paths fail
+# explicitly instead of pretending to work. Offscreen Vulkan does not use them.
+python3 - "$PANVK_DIR/src/android_stub/meson.build" \
+          "$PANVK_DIR/src/android_stub/hardware_stub.cpp" \
+          "$PANVK_DIR/src/android_stub/sync_stub.cpp" <<'PY'
+import pathlib
+import sys
+
+meson_path, hardware_path, sync_path = map(pathlib.Path, sys.argv[1:])
+meson = meson_path.read_text(encoding="utf-8")
+old = """  foreach lib : lib_names
+    stub_libs += shared_library(
+      lib,
+      files(lib + '_stub.cpp'),
+      include_directories : inc_include,
+      install : false,
+    )
+  endforeach
+"""
+new = """  foreach lib : lib_names
+    if lib == 'hardware' or lib == 'sync'
+      stub_libs += static_library(
+        lib,
+        files(lib + '_stub.cpp'),
+        include_directories : inc_include,
+        install : false,
+      )
+    else
+      stub_libs += shared_library(
+        lib,
+        files(lib + '_stub.cpp'),
+        include_directories : inc_include,
+        install : false,
+      )
+    endif
+  endforeach
+"""
+if old not in meson:
+    raise SystemExit("Could not find expected android_stub Meson loop; refusing an ambiguous patch.")
+meson_path.write_text(meson.replace(old, new, 1), encoding="utf-8")
+
+hardware = """#include <hardware/hardware.h>
+#include <errno.h>
+
+extern "C" {
+
+int hw_get_module(const char *id, const struct hw_module_t **module)
+{
+   (void)id;
+   if (module)
+      *module = nullptr;
+   errno = ENOSYS;
+   return -ENOSYS;
+}
+
+}
+"""
+hardware_path.write_text(hardware, encoding="utf-8")
+
+sync = """#include <sync/sync.h>
+#include <errno.h>
+
+extern "C" {
+
+int sync_wait(int fd, int timeout)
+{
+   (void)fd;
+   (void)timeout;
+   errno = ENOSYS;
+   return -1;
+}
+
+int sync_merge(const char *name, int fd, int fd2)
+{
+   (void)name;
+   (void)fd;
+   (void)fd2;
+   errno = ENOSYS;
+   return -1;
+}
+
+struct sync_file_info* sync_file_info(int32_t fd)
+{
+   (void)fd;
+   errno = ENOSYS;
+   return nullptr;
+}
+
+void sync_file_info_free(struct sync_file_info* info)
+{
+   (void)info;
+}
+
+}
+"""
+sync_path.write_text(sync, encoding="utf-8")
+print("Patched android-stub: hardware/sync fallbacks are static and fail closed.")
+PY
+
 export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
-echo "Building PanVK source $ACTUAL_COMMIT for Android API 28 / arm64-v8a (GRALLOC=0; offscreen-only bring-up)."
+echo "Building PanVK source $ACTUAL_COMMIT for Android API 28 / arm64-v8a (app-process offscreen profile)."
 ANDROID_NDK_HOME="$NDK" BUILD_DIR="$BUILD_DIR" GRALLOC=0 sh ./build.sh "$NDK"
 
 shopt -s nullglob
@@ -63,6 +165,9 @@ if grep -q 'libc.so.6' "$OUT_DIR/dynamic-dependencies.txt"; then
 fi
 if grep -qi 'libX11' "$OUT_DIR/dynamic-dependencies.txt"; then
     die "Android driver unexpectedly depends on X11."
+fi
+if grep -Eq 'Shared library: \\[(libhardware|libsync)\\.so\\]' "$OUT_DIR/dynamic-dependencies.txt"; then
+    die "Android app-process driver still has private libhardware/libsync DT_NEEDED dependencies."
 fi
 
 "$BIN/llvm-nm" -D --defined-only "$driver" > "$OUT_DIR/exports.txt"
