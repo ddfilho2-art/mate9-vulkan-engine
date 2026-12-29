@@ -74,6 +74,10 @@ O script PowerShell em `scripts/collect-mate9-diagnostics.ps1` é uma alternativ
 - Toda build deve registrar commit-fonte, toolchain, API NDK, hashes e logs de teste.
 - Um crash deve gerar relatório recuperável; testes de carga só serão feitos depois dos testes curtos.
 
+## Testes independentes do motor
+
+O APK inclui uma bancada de testes nativa: importa uma biblioteca PanVK específica, carrega o ICD diretamente no processo do app, cria instância/dispositivo/queue, aloca memória e executa um shader SPIR-V de computação com leitura de retorno exata (`0x12345678`). A próxima fase acrescenta renderização offscreen com comparação de pixels e apresentação em Surface/Swapchain. Nenhum jogo ou emulador é necessário. Ver [docs/SELF_TEST_SUITE.md](docs/SELF_TEST_SUITE.md).
+
 ## Estado atual
 
-Ver [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) e [docs/TECHNICAL_BASELINE.md](docs/TECHNICAL_BASELINE.md). O primeiro gate pendente é instalar o APK diagnóstico, gerar o TXT no próprio telefone e confirmar o hardware/software real.
+Ver [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md), [docs/TECHNICAL_BASELINE.md](docs/TECHNICAL_BASELINE.md) e [docs/SELF_TEST_SUITE.md](docs/SELF_TEST_SUITE.md). A etapa manual será instalar o APK, importar o PanVK `.so` quando a build compatível estiver pronta e enviar o TXT gerado no telefone.
