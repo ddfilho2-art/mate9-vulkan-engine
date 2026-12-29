@@ -20,7 +20,7 @@ jobs:
   build-panvk:
     name: Build pinned PanVK for API 28 / ARM64
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 181
     steps:
       - name: Check out Mate 9 Vulkan Engine
         uses: actions/checkout@v4
