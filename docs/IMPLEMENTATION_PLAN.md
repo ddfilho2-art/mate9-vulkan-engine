@@ -50,12 +50,6 @@ The driver-side Android native-buffer support and gralloc metadata backend must 
 
 **Pass criteria:** a real VkSurfaceKHR and VkSwapchainKHR path is used, at least 300 images are acquired, rendered and presented, resize/recreate works, and synchronization/cleanup complete without device loss or stuck fences. If the app-private driver path cannot safely implement this without the system HAL, record the limitation rather than modifying the system Vulkan HAL or requiring root.
 
-## Gate 6 — Android surface and swapchain
-
-Add VK_KHR_android_surface / VK_KHR_swapchain creation against the app's own Surface, bounded presentation, resize/recreate, synchronization and clean shutdown.
-
-**Pass criteria:** at least 300 bounded frames complete and the app can repeat startup/shutdown without device loss or stuck fences.
-
 ## Gate 7 — Stability and performance
 
 Run 300 compute dispatches and 100 offscreen draws per cycle, then recreate the Vulkan instance/device and repeat the full test. Record process PSS/native-heap deltas and CPU+GPU wall timings. Record thermal/frequency information when available. Long thermal soak tests remain opt-in.
@@ -64,7 +58,7 @@ Run 300 compute dispatches and 100 offscreen draws per cycle, then recreate the 
 
 ## Gate 8 — Game runtime integration
 
-Only after compute, offscreen graphics, surface presentation and stability pass:
+Only after compute, offscreen graphics, real Android Vulkan WSI/swapchain presentation and stability pass:
 - integrate PanVK into an isolated runtime;
 - test DXVK/D3D9 then D3D10/11;
 - investigate Wine/FEX compatibility separately;
