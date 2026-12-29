@@ -2,6 +2,20 @@
 
 The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled. Testing is performed by the APK itself, not by games or emulators.
 
+## Latest device evidence — 2026-12-29
+
+Device: Huawei Mate 9 MHA-AL00, Kirin 960 / Mali-G71 MC8, Android 9 / API 28, APK UID 10205. Candidate ICD SHA-256: `30c5c5df37c14125bd790515af83ff5710db7a12a6f18f32ed1c8e71cb3b2b22`.
+
+- **Kbase / GPU identity: PASS.** JM UAPI 11.10 and GET_GPUPROPS succeeded; product ID `0x60a0`, raw GPU ID `0x60a00002`, shader/core mask `0xff`.
+- **Direct ICD / device creation: PASS.** PanVK identifies `PanVK-G71 MC8`, creates a Vulkan 1.3.370 instance/device and compute queue.
+- **Compute / offscreen graphics: PASS.** Two initialization/cleanup cycles each completed 300/300 compute fence submissions and 100/100 offscreen draws; exact compute readback and expected RGBA pixels matched.
+- **Android Surface CPU-copy bridge: INCOMPLETE.** One 300/300 presentation run passed. A subsequent presentation on the same app Surface stopped at frame 180: `ANativeWindow_unlockAndPost` returned `-22` (`EINVAL`) after 179 successful posts. This is a BufferQueue/Surface presentation failure, not a failed PanVK compute or offscreen-render test.
+- **WSI / real Vulkan swapchain: NOT TESTED.** The CPU-copy bridge does not implement `VkSwapchainKHR`.
+
+The follow-up probe avoids calling `ANativeWindow_setBuffersGeometry` when the Surface is already `WINDOW_FORMAT_RGBA_8888`, serializes native test invocations, records Surface create/change/destroy events, and captures dimensions/format/progress at a failed post. This is a targeted hypothesis test: repeated geometry renegotiation may be invalidating or disturbing the vendor BufferQueue, but only a new device run can confirm or reject that hypothesis.
+
+Mesa log warnings remain: `MEM_EXEC_INIT failed (err=25)` uses the driver's SAME_VA fallback; PanVK says it is not well-tested on v6; and no gralloc hardware module is detected. These have not prevented the observed compute/offscreen tests, but native gralloc/WSI remains an independent task.
+
 ## Gate 0 — Android identity and app-UID access
 
 The APK records build/firmware, Android API, ABI, kernel release, CPU, memory summary, EGL/GLES baseline and system graphics library paths.
@@ -36,21 +50,71 @@ The built-in graphics test creates a 32x32 RGBA8 image, render pass, framebuffer
 
 **Pass criteria:** center and outside pixels match within the defined tolerance. This confirms graphics pipeline execution without a window, game or emulator.
 
-## Gate 5 — Android surface and swapchain
+## Gate 5A — Android Surface presentation bridge (diagnostic only)
 
-Add VK_KHR_android_surface / VK_KHR_swapchain creation against the app's own Surface, bounded presentation, resize/recreate, synchronization and clean shutdown.
+The APK includes an app-owned Android SurfaceView. It runs the PanVK offscreen render test, reads back the GPU-produced RGBA image, scales/copies those pixels into an ANativeWindow buffer with ANativeWindow_lock, and posts the buffer with ANativeWindow_unlockAndPost.
 
-**Pass criteria:** at least 300 bounded frames complete and the app can repeat startup/shutdown without device loss or stuck fences.
+**Pass criteria:** the Surface belongs to the APK process, its dimensions/format are validated, and 300 lock/copy/post cycles complete without an error. The report must label this as CPU-copy presentation. This gate proves that a real PanVK image can be made visible through the app's Android BufferQueue, but it does not prove Vulkan WSI, VK_KHR_android_surface, VK_KHR_swapchain, or GPU-native swapchain-buffer import.
 
-## Gate 6 — Stability and performance
+## Latest device retest — 2026-12-29 20:05 (-03:00)
+
+Corrected Surface Probe build (package `com.ddfilho2.mate9vulkan.surfaceprobe`, app UID 10206) completed one further presentation run:
+
+- Kbase and PanVK identity remained unchanged: Mali-G71 / PanVK-G71 MC8, JM UAPI 11.10, same imported ICD SHA-256.
+- Compute: 300/300 submissions and exact readback `0x12345678`.
+- Offscreen graphics: 100/100 draws and exact center/background pixel checks.
+- Surface geometry was not renegotiated because the window already reported RGBA8888.
+- Progress checkpoints 30 through 300 all completed; final result **300/300**, 7.380 s total / 24.601 ms per posted buffer.
+- Java reported the Surface remained valid after native execution and remained 996x444.
+- The consolidated report contains three distinct post-fix presentation invocations: 300/300 each, with wall times 7.380 s, 7.941 s and 7.492 s (900/900 buffers total).
+- The Surface lifecycle records show destruction/recreation between invocations; each run used a valid 996x444 RGBA8888 Surface, and Java confirmed validity after native completion.
+- **Gate 5A: PASS for repeated CPU-copy presentation and Surface recreation.** This does not pass the real WSI/swapchain gate.
+
+## Android API 28 WSI feasibility findings
+
+The current app-owned ICD path deliberately calls the PanVK ICD directly via `dlopen`, bypassing Android's platform Vulkan loader. Android's standard `VK_KHR_surface`, `VK_KHR_android_surface` and `VK_KHR_swapchain` objects are normally provided by platform `libvulkan.so`; the platform then communicates with the driver through Android native-buffer support. See the [AOSP Vulkan implementation contract](https://source.android.com/docs/core/graphics/implement-vulkan).
+
+Therefore, the present direct-ICD build cannot get a working Android VkSurfaceKHR/swapchain merely by using the Java SurfaceView or by advertising another extension. We need a deliberate driver-side Android WSI implementation, or a different loader integration.
+
+Source/build review of the currently validated ICD revision:
+
+- Source commit: `JimVulkan/mali-panvk@f43437501d8cd8c0733327adaf87d818d86ce64b`.
+- The driver source has Android AHardwareBuffer / native-buffer import helpers in `panvk_android.c`, but its `panvk_instance.h` WSI platform macro does not include `VK_USE_PLATFORM_ANDROID_KHR`, and `panvk_wsi.c` has no Android Surface interface.
+- The current API 28 packaging script builds with `GRALLOC=0`. It also turns `libhardware` and `libsync` fallbacks into static stubs returning `ENOSYS`. This was intentional for the already-proven offscreen path; it is not an acceptable final configuration for Android AHB/Gralloc WSI.
+- The candidate Android WSI work in [zenithblue-oss/panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android) has a dedicated Android Surface interface and AHB-backed swapchain patch series. Its `wsi/016` patch is documented as tested on a Mali-G615 / CSF 1.21, not on this Mate 9 / Mali-G71 / JM 11.10. It must not be imported as a proven fix.
+- That codebase also documents a driver-owned-AHB linear-layout probe for app processes whose linker namespace cannot load the vendor mapper. This may be relevant to Android 9 but has not been tested on this Huawei firmware.
+
+### Gate 5B — app-owned Android Vulkan WSI experiment
+
+Do not merge WSI code into the known-good offscreen branch until it is independently built and tested. Make a separate experimental branch and keep the validated ICD artifact pinned.
+
+Required sub-gates:
+
+1. Build-time audit: enable Android platform headers/entrypoints and AHB support while keeping API 28 ABI compatibility; no private `libhardware.so` / `libsync.so` unresolved runtime dependencies.
+2. Loader/API audit: direct ICD must explicitly expose the Android surface creation function and the required instance/device WSI functions. Test function lookup before trying swapchain creation.
+3. AHB/gralloc proof: allocate a driver-owned RGBA AHB with GPU render + CPU read usage; obtain/import its dma-buf and prove a known linear layout. Do not guess offsets, stride or modifiers. Reject allocation/layouts that cannot be verified.
+4. First present: create one swapchain image, render a test triangle into the AHB, synchronize GPU completion, copy/present to the Android Surface, and verify the visible/readback pixels.
+5. Lifecycle: run 300 acquire/render/present cycles, a second run without destroying the Surface, then resize/recreate and clean up. Treat native fence and queue ordering explicitly for the older JM UAPI.
+6. Only after the above passes, benchmark frame pacing and decide whether a CPU-copy present path is useful enough for games. This WSI approach may use a CPU copy even though the scene itself is GPU-rendered; it is not zero-copy scanout.
+
+Device-specific risk: the actual board reports `ro.hardware=hi3660`, not a `kirin*` string. Do not assume existing Kirin-specific gralloc usage heuristics will select the right layout for this phone. Measure and validate on-device.
+## Gate 5 — Native Android Vulkan WSI / swapchain
+
+Android's platform Vulkan loader owns VK_KHR_surface, VK_KHR_android_surface and VK_KHR_swapchain, and discovers the system ICD through the Vulkan HAL. An ordinary APK cannot replace that HAL discovery. Our existing direct dlopen path intentionally bypasses the platform loader, so it cannot inherit the platform's Android Surface/Swapchain wrappers.
+
+The driver-side Android native-buffer support and gralloc metadata backend must be validated separately. A future app-private WSI implementation would need to bridge ANativeWindow buffer dequeue/queue, gralloc layout/usage, PanVK's VK_ANDROID_native_buffer operations, and acquire/release synchronization. Do not advertise the CPU-copy bridge as a Vulkan swapchain.
+
+**Pass criteria:** a real VkSurfaceKHR and VkSwapchainKHR path is used, at least 300 images are acquired, rendered and presented, resize/recreate works, and synchronization/cleanup complete without device loss or stuck fences. If the app-private driver path cannot safely implement this without the system HAL, record the limitation rather than modifying the system Vulkan HAL or requiring root.
+
+## Gate 7 — Stability and performance
 
 Run 300 compute dispatches and 100 offscreen draws per cycle, then recreate the Vulkan instance/device and repeat the full test. Record process PSS/native-heap deltas and CPU+GPU wall timings. Record thermal/frequency information when available. Long thermal soak tests remain opt-in.
 
 **Pass criteria:** no hang, GPU reset or app crash across both complete initialization/cleanup cycles; memory deltas are recorded for trend analysis and do not use a single-sample pass threshold.
 
-## Gate 7 — Game runtime integration
+## Gate 8 — Game runtime integration
 
-Only after compute, offscreen graphics, surface presentation and stability pass:
+Only after compute, offscreen graphics, real Android Vulkan WSI/swapchain presentation and stability pass:
 - integrate PanVK into an isolated runtime;
 - test DXVK/D3D9 then D3D10/11;
 - investigate Wine/FEX compatibility separately;

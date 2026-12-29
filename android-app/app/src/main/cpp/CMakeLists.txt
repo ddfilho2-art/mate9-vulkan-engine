@@ -67,7 +67,7 @@ add_dependencies(mate9vk mate9_shader_assets)
 target_include_directories(mate9vk PRIVATE "${GENERATED_DIR}")
 target_compile_features(mate9vk PRIVATE c_std_11)
 target_compile_options(mate9vk PRIVATE -Wall -Wextra -Werror=return-type -O2)
-target_link_libraries(mate9vk PRIVATE dl log m)
+target_link_libraries(mate9vk PRIVATE android dl log m)
 set_target_properties(mate9vk PROPERTIES
     C_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES

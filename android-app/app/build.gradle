@@ -29,8 +29,8 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix ".debug2"
-            versionNameSuffix "-debug"
+            applicationIdSuffix ".surfaceprobe"
+            versionNameSuffix "-surfaceprobe"
             debuggable true
         }
     }

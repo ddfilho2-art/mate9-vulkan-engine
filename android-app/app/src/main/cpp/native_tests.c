@@ -1,4 +1,6 @@
 #include <jni.h>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
 #include <vulkan/vulkan.h>
 #include <dlfcn.h>
 #include <stdarg.h>
@@ -82,6 +84,155 @@ static void append_mesa_log_tail(const char *path) {
     }
     if (file_size == 0) reportf("[Log file is empty.]\n");
     fclose(file);
+}
+
+
+/*
+ * Diagnostic presentation bridge for app-owned Android SurfaceView.
+ *
+ * PanVK is still rendered offscreen through its private ICD handle. We then copy
+ * the GPU-produced RGBA readback into an ANativeWindow CPU-locked buffer and post
+ * it to SurfaceFlinger. This deliberately does NOT claim VK_KHR_swapchain or
+ * Android native-buffer import; it isolates BufferQueue/Surface access from WSI.
+ */
+static int present_panvk_pixels_to_surface(JNIEnv *env, jobject surface,
+                                           const uint8_t *pixels,
+                                           uint32_t source_width,
+                                           uint32_t source_height,
+                                           int requested_frames) {
+    if (surface == NULL || pixels == NULL || source_width == 0 || source_height == 0) {
+        reportf("FAIL: Android Surface presentation received a null surface or pixel buffer.\n");
+        return 0;
+    }
+    if (requested_frames < 1 || requested_frames > 600) {
+        reportf("FAIL: Android Surface presentation frame count must be between 1 and 600.\n");
+        return 0;
+    }
+
+    ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
+    if (window == NULL) {
+        reportf("FAIL: ANativeWindow_fromSurface returned NULL.\n");
+        return 0;
+    }
+
+    int32_t window_width = ANativeWindow_getWidth(window);
+    int32_t window_height = ANativeWindow_getHeight(window);
+    int32_t original_format = ANativeWindow_getFormat(window);
+    reportf("Android Surface window: %d x %d, initial format=%d.\n",
+            window_width, window_height, original_format);
+
+    if (window_width <= 0 || window_height <= 0) {
+        reportf("FAIL: Android Surface has invalid dimensions.\n");
+        ANativeWindow_release(window);
+        return 0;
+    }
+
+    /*
+     * SurfaceView.setFormat(RGBA_8888) already configured this BufferQueue.
+     * Avoid reconfiguring geometry on every probe invocation: some vendor
+     * BufferQueue implementations invalidate the producer after a repeated
+     * geometry negotiation even when the requested format is unchanged.
+     */
+    if (original_format != WINDOW_FORMAT_RGBA_8888) {
+        int32_t geometry_result = ANativeWindow_setBuffersGeometry(
+                window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+        if (geometry_result != 0) {
+            reportf("FAIL: ANativeWindow_setBuffersGeometry(RGBA_8888) returned %d.\n",
+                    geometry_result);
+            ANativeWindow_release(window);
+            return 0;
+        }
+        int32_t configured_format = ANativeWindow_getFormat(window);
+        reportf("Surface format after geometry request: %d.\n", configured_format);
+        if (configured_format != WINDOW_FORMAT_RGBA_8888) {
+            reportf("FAIL: Surface did not accept RGBA_8888 format.\n");
+            ANativeWindow_release(window);
+            return 0;
+        }
+    } else {
+        reportf("Surface already RGBA_8888; leaving BufferQueue geometry unchanged.\n");
+    }
+
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    int completed = 0;
+    for (int frame = 0; frame < requested_frames; frame++) {
+        ANativeWindow_Buffer buffer;
+        memset(&buffer, 0, sizeof(buffer));
+        int32_t lock_result = ANativeWindow_lock(window, &buffer, NULL);
+        if (lock_result != 0) {
+            reportf("FAIL: ANativeWindow_lock on frame %d returned %d.\n",
+                    frame + 1, lock_result);
+            reportf("Surface state at lock failure: %dx%d format=%d.\n",
+                    ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
+                    ANativeWindow_getFormat(window));
+            break;
+        }
+
+        if (buffer.bits == NULL || buffer.width <= 0 || buffer.height <= 0
+                || buffer.stride < buffer.width
+                || buffer.format != WINDOW_FORMAT_RGBA_8888) {
+            reportf("FAIL: locked Surface buffer invalid (bits=%s size=%dx%d stride=%d format=%d).\n",
+                    buffer.bits == NULL ? "NULL" : "valid",
+                    buffer.width, buffer.height, buffer.stride, buffer.format);
+            int32_t post_result = ANativeWindow_unlockAndPost(window);
+            if (post_result != 0)
+                reportf("WARN: unlock after invalid Surface buffer returned %d.\n", post_result);
+            break;
+        }
+
+        uint8_t *destination = (uint8_t *)buffer.bits;
+        for (int32_t y = 0; y < buffer.height; y++) {
+            uint32_t source_y = (uint32_t)(((uint64_t)y * source_height)
+                                           / (uint32_t)buffer.height);
+            uint8_t *destination_row = destination
+                    + (size_t)y * (size_t)buffer.stride * 4u;
+            const uint8_t *source_row = pixels
+                    + (size_t)source_y * source_width * 4u;
+            for (int32_t x = 0; x < buffer.width; x++) {
+                uint32_t source_x = (uint32_t)(((uint64_t)x * source_width)
+                                               / (uint32_t)buffer.width);
+                memcpy(destination_row + (size_t)x * 4u,
+                       source_row + (size_t)source_x * 4u, 4u);
+            }
+        }
+
+        int32_t post_result = ANativeWindow_unlockAndPost(window);
+        if (post_result != 0) {
+            reportf("FAIL: ANativeWindow_unlockAndPost on frame %d returned %d.\n",
+                    frame + 1, post_result);
+            reportf("Surface state at post failure: %dx%d format=%d; locked buffer=%dx%d stride=%d format=%d.\n",
+                    ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
+                    ANativeWindow_getFormat(window), buffer.width, buffer.height,
+                    buffer.stride, buffer.format);
+            reportf("Surface progress at failure: %d/%d buffers already posted.\n",
+                    completed, requested_frames);
+            break;
+        }
+        completed++;
+        if ((completed % 30) == 0) {
+            reportf("Surface progress: %d/%d; window=%dx%d format=%d.\n",
+                    completed, requested_frames, ANativeWindow_getWidth(window),
+                    ANativeWindow_getHeight(window), ANativeWindow_getFormat(window));
+        }
+    }
+    clock_gettime(CLOCK_MONOTONIC, &end);
+
+    double elapsed_ms = (double)(end.tv_sec - start.tv_sec) * 1000.0
+            + (double)(end.tv_nsec - start.tv_nsec) / 1000000.0;
+    reportf("Surface CPU-copy presentation: %d/%d buffers posted.\n",
+            completed, requested_frames);
+    reportf("Surface presentation wall time: %.3f ms total, %.3f ms per posted buffer.\n",
+            elapsed_ms, completed > 0 ? elapsed_ms / (double)completed : 0.0);
+    if (completed == requested_frames)
+        reportf("PASS: all %d GPU-rendered readback frames were posted to Android Surface.\n",
+                completed);
+    else
+        reportf("FAIL: Android Surface presentation stopped after %d of %d frames.\n",
+                completed, requested_frames);
+
+    ANativeWindow_release(window);
+    return completed;
 }
 
 static const char *vk_result_name(VkResult result) {
@@ -353,7 +504,8 @@ kbase_probe_done:
 
 JNIEXPORT jstring JNICALL
 Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
-        JNIEnv *env, jclass clazz, jstring driver_path) {
+        JNIEnv *env, jclass clazz, jstring driver_path,
+        jobject surface, jint presentation_frames) {
     (void)clazz;
     report_length = 0;
     report_buffer[0] = '\0';
@@ -1468,6 +1620,16 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
             goto cleanup;
         }
         reportf("PASS: offscreen triangle rendered; center and background pixels matched.\n");
+
+        if (presentation_frames > 0) {
+            reportf("\nANDROID SURFACE PRESENTATION BRIDGE\n");
+            reportf("Mode: PanVK offscreen rendering + CPU copy to ANativeWindow; no VkSwapchain used.\n");
+            int presented = present_panvk_pixels_to_surface(
+                    env, surface, pixels, render_width, render_height, presentation_frames);
+            if (presented != presentation_frames)
+                reportf("Surface presentation gate: FAIL/BLOCKED (%d/%d).\n",
+                        presented, presentation_frames);
+        }
     }
 
 cleanup:
