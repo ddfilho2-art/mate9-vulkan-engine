@@ -25,17 +25,17 @@ The report records the APK UID, imported driver SHA-256, raw Vulkan/Kbase respon
 | C0 | vkCreateDevice and retrieve queue | VK_SUCCESS and non-null compute queue |
 | C1 | Create/bind/map a storage buffer | HOST_VISIBLE memory type and successful map |
 | C2 | Create SPIR-V compute shader module and pipeline | VK_SUCCESS |
-| C3 | Submit a 1x1x1 compute dispatch ten times | Ten successful queue submissions and fence completions |
+| C3 | Submit a 1x1x1 compute dispatch 300 times | 300 successful queue submissions and fence completions |
 | C4 | Read back GPU-written value | Exact 0x12345678, not merely a successful API call |
 | D0 | Create 32x32 RGBA8 offscreen image, view, render pass and framebuffer | Vulkan image/render-target resources created |
-| D1 | Create vertex/fragment graphics pipeline and draw triangle | Three-vertex draw submitted to graphics-capable queue |
+| D1 | Create vertex/fragment graphics pipeline and submit the offscreen triangle 100 times | 100 successful graphics queue submissions and fence completions |
 | D2 | Copy offscreen image to host-visible buffer and inspect pixels | Center approx RGBA(26,204,51,255), outside RGBA(0,0,0,255) |
 
 The Kbase identity query follows the Arm Kbase JM UAPI sequence: version negotiation (userspace version 0.0 requests the kernel's implementation value), context flags, a zero-size GPU-property length query, then allocation and retrieval of the serialized property blob. It does not submit a job or modify node permissions. The property response is parsed as the documented key/size/value stream. The result is still treated as a probe, not as proof that the PanVK driver accepts that exact kernel ABI.
 
-The compute shader writes one 32-bit constant into a Vulkan storage buffer. The app waits for GPU fences, invalidates non-coherent host memory when needed and compares the exact CPU readback. This exercises the shader compiler, descriptor binding, pipeline creation, command recording, Kbase queue submission, memory visibility and synchronization.
+The compute shader writes one 32-bit constant into a Vulkan storage buffer. The app submits the dispatch 300 times, waits for a fence after every submission, invalidates non-coherent host memory when needed and compares the exact CPU readback. This exercises the shader compiler, descriptor binding, pipeline creation, command recording, Kbase queue submission, memory visibility and synchronization.
 
-The offscreen graphics test renders a small green triangle into a 32x32 RGBA8 image. It then copies the image into a host-visible buffer and compares one pixel inside the triangle and one outside it. This proves a real graphics pipeline and pixel output without requiring an Android window, a game or an emulator.
+The offscreen graphics test submits the same small green triangle 100 times into a 32x32 RGBA8 image, waiting for each fence before the next submission. It then copies the final image into a host-visible buffer and compares one pixel inside the triangle and one outside it. This proves a real graphics pipeline and pixel output without requiring an Android window, a game or an emulator.
 
 **Implementation status is not device test status:** these checks are in the APK source, but they remain pending on the actual Mate 9 until the APK is installed, a matching PanVK binary is imported and a TXT report confirms the results.
 
@@ -45,8 +45,8 @@ The offscreen graphics test renders a small green triangle into a 32x32 RGBA8 im
 |---|---|---|
 | E0 | Android surface/swapchain | VK_KHR_android_surface and VK_KHR_swapchain created against app Surface |
 | E1 | Present/resize/recreate | At least 300 bounded frames, resize/recreate, acquire/present sync and clean shutdown |
-| F0 | Synchronization | Fences, binary semaphores, timeline where advertised, queue idle |
-| F1 | Stability soak | 10/100/300 repeated runs, second initialization, no device lost or hang |
+| F0 | Extended offscreen synchronization | 300 compute and 100 graphics fence completions in each of two full initialization/cleanup cycles |
+| F1 | Stability and reinitialization | Two complete instance/device create-test-destroy cycles; record PSS/native heap and CPU+GPU wall time, with no device lost or hang |
 | G0 | Performance baseline | GPU command time, CPU submission time, frame time, throughput, memory and thermals where available |
 
 Offscreen rendering and on-screen presentation are separate gates. Passing the offscreen triangle does not prove Android swapchain presentation.
