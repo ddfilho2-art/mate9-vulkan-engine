@@ -66,7 +66,9 @@ Corrected Surface Probe build (package `com.ddfilho2.mate9vulkan.surfaceprobe`, 
 - Surface geometry was not renegotiated because the window already reported RGBA8888.
 - Progress checkpoints 30 through 300 all completed; final result **300/300**, 7.380 s total / 24.601 ms per posted buffer.
 - Java reported the Surface remained valid after native execution and remained 996x444.
-- This report contains only one presentation invocation after the fix. A same-Activity second invocation is still required before calling Gate 5A repeat-stable.
+- The consolidated report contains three distinct post-fix presentation invocations: 300/300 each, with wall times 7.380 s, 7.941 s and 7.492 s (900/900 buffers total).
+- The Surface lifecycle records show destruction/recreation between invocations; each run used a valid 996x444 RGBA8888 Surface, and Java confirmed validity after native completion.
+- **Gate 5A: PASS for repeated CPU-copy presentation and Surface recreation.** This does not pass the real WSI/swapchain gate.
 
 ## Android API 28 WSI feasibility findings
 
