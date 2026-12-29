@@ -36,19 +36,33 @@ The built-in graphics test creates a 32x32 RGBA8 image, render pass, framebuffer
 
 **Pass criteria:** center and outside pixels match within the defined tolerance. This confirms graphics pipeline execution without a window, game or emulator.
 
-## Gate 5 — Android surface and swapchain
+## Gate 5A — Android Surface presentation bridge (diagnostic only)
+
+The APK includes an app-owned Android SurfaceView. It runs the PanVK offscreen render test, reads back the GPU-produced RGBA image, scales/copies those pixels into an ANativeWindow buffer with ANativeWindow_lock, and posts the buffer with ANativeWindow_unlockAndPost.
+
+**Pass criteria:** the Surface belongs to the APK process, its dimensions/format are validated, and 300 lock/copy/post cycles complete without an error. The report must label this as CPU-copy presentation. This gate proves that a real PanVK image can be made visible through the app's Android BufferQueue, but it does not prove Vulkan WSI, VK_KHR_android_surface, VK_KHR_swapchain, or GPU-native swapchain-buffer import.
+
+## Gate 5 — Native Android Vulkan WSI / swapchain
+
+Android's platform Vulkan loader owns VK_KHR_surface, VK_KHR_android_surface and VK_KHR_swapchain, and discovers the system ICD through the Vulkan HAL. An ordinary APK cannot replace that HAL discovery. Our existing direct dlopen path intentionally bypasses the platform loader, so it cannot inherit the platform's Android Surface/Swapchain wrappers.
+
+The driver-side Android native-buffer support and gralloc metadata backend must be validated separately. A future app-private WSI implementation would need to bridge ANativeWindow buffer dequeue/queue, gralloc layout/usage, PanVK's VK_ANDROID_native_buffer operations, and acquire/release synchronization. Do not advertise the CPU-copy bridge as a Vulkan swapchain.
+
+**Pass criteria:** a real VkSurfaceKHR and VkSwapchainKHR path is used, at least 300 images are acquired, rendered and presented, resize/recreate works, and synchronization/cleanup complete without device loss or stuck fences. If the app-private driver path cannot safely implement this without the system HAL, record the limitation rather than modifying the system Vulkan HAL or requiring root.
+
+## Gate 6 — Android surface and swapchain
 
 Add VK_KHR_android_surface / VK_KHR_swapchain creation against the app's own Surface, bounded presentation, resize/recreate, synchronization and clean shutdown.
 
 **Pass criteria:** at least 300 bounded frames complete and the app can repeat startup/shutdown without device loss or stuck fences.
 
-## Gate 6 — Stability and performance
+## Gate 7 — Stability and performance
 
 Run 300 compute dispatches and 100 offscreen draws per cycle, then recreate the Vulkan instance/device and repeat the full test. Record process PSS/native-heap deltas and CPU+GPU wall timings. Record thermal/frequency information when available. Long thermal soak tests remain opt-in.
 
 **Pass criteria:** no hang, GPU reset or app crash across both complete initialization/cleanup cycles; memory deltas are recorded for trend analysis and do not use a single-sample pass threshold.
 
-## Gate 7 — Game runtime integration
+## Gate 8 — Game runtime integration
 
 Only after compute, offscreen graphics, surface presentation and stability pass:
 - integrate PanVK into an isolated runtime;
