@@ -565,7 +565,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         .applicationVersion = 1,
         .pEngineName = "Mate9 Vulkan Engine",
         .engineVersion = 1,
-        .apiVersion = VK_API_VERSION_1_0,
+        .apiVersion = VK_API_VERSION_1_1,
     };
     VkInstanceCreateInfo instance_info = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -684,7 +684,8 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     }
 
     const char *enabled_extensions[] = {
-        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME
+        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
+        VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
     };
     float queue_priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info = {
@@ -697,7 +698,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = 1,
+        .enabledExtensionCount = 2,
         .ppEnabledExtensionNames = enabled_extensions,
     };
     vk_result = create_device(physicals[0], &device_info, NULL, &device);
