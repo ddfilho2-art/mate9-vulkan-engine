@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_CREATE_REPORT = 701;
     private static final int REQUEST_IMPORT_DRIVER = 702;
     private static native String nativeRunPanvkTests(String driverPath);
+    private static native String nativeProbeKbase();
 
     static {
         System.loadLibrary("mate9vk");
@@ -64,7 +65,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView warning = new TextView(this);
-        warning.setText("Diagnóstico local. Nenhuma permissão especial é solicitada. O teste Kbase apenas abre e fecha o dispositivo, sem ler, gravar ou enviar ioctls.");
+        warning.setText("Diagnóstico local, sem permissões especiais. A consulta Kbase usa somente a negociação JM e a leitura de propriedades oficiais; não submete trabalhos à GPU.");
         warning.setTextSize(13);
         warning.setPadding(0, dp(8), 0, dp(8));
         root.addView(warning);
@@ -401,6 +402,14 @@ public final class MainActivity extends Activity {
                 }
             } else {
                 tests.append("BLOCKED: teste de abertura Kbase não executado.\n");
+            }
+
+            tests.append("\\nCONSULTA OFICIAL KBASE JM / IDENTIFICAÇÃO DE GPU\\n");
+            try {
+                tests.append(nativeProbeKbase());
+            } catch (Throwable error) {
+                tests.append("FAIL: consulta Kbase nativa: ")
+                        .append(describe(error)).append('\\n');
             }
 
             File driver = getImportedDriverFile();
