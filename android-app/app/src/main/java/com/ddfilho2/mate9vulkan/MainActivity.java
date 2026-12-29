@@ -16,7 +16,6 @@ import android.os.Bundle;
 import android.os.Process;
 import android.graphics.PixelFormat;
 import android.view.Surface;
-import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
@@ -518,14 +517,9 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        final Surface surfaceCopy;
-        try {
-            surfaceCopy = new Surface(current);
-        } catch (Throwable error) {
-            Toast.makeText(this, "Não foi possível reter a Surface: " + describe(error),
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
+        // Keep a strong Java reference for the worker. JNI obtains its own ANativeWindow
+        // reference with ANativeWindow_fromSurface and releases it after posting the frames.
+        final Surface surface = current;
 
         Toast.makeText(this, "Executando PanVK e apresentando 300 buffers na Surface Android.",
                 Toast.LENGTH_LONG).show();
@@ -533,11 +527,9 @@ public final class MainActivity extends Activity {
         new Thread(() -> {
             String result;
             try {
-                result = nativeRunPanvkTests(driver.getAbsolutePath(), surfaceCopy, 300);
+                result = nativeRunPanvkTests(driver.getAbsolutePath(), surface, 300);
             } catch (Throwable error) {
                 result = "FAIL: teste de apresentação JNI: " + describe(error) + "\n";
-            } finally {
-                surfaceCopy.release();
             }
 
             final String finalResult = result;
