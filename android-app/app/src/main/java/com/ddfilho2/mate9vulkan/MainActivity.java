@@ -1,0 +1,780 @@
+package com.ddfilho2.mate9vulkan;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.os.Build;
+import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import android.os.Bundle;
+import android.os.Process;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.FileReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
+import java.io.OutputStream;
+import java.util.Date;
+import java.util.Locale;
+import java.security.MessageDigest;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public final class MainActivity extends Activity {
+    private static final int REQUEST_CREATE_REPORT = 701;
+    private static final int REQUEST_IMPORT_DRIVER = 702;
+    private static native String nativeRunPanvkTests(String driverPath);
+    private static native String nativeProbeKbase();
+
+    static {
+        System.loadLibrary("mate9vk");
+    }
+    private TextView reportView;
+    private String report = "";
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(14);
+        root.setPadding(pad, pad, pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("Mate 9 Vulkan Diagnostics");
+        title.setTextSize(21);
+        root.addView(title);
+
+        TextView warning = new TextView(this);
+        warning.setText("Diagnóstico local, sem permissões especiais. A consulta Kbase usa somente a negociação JM e a leitura de propriedades oficiais; não submete trabalhos à GPU.");
+        warning.setTextSize(13);
+        warning.setPadding(0, dp(8), 0, dp(8));
+        root.addView(warning);
+
+        addButton(root, "Atualizar informações", v -> refresh());
+        addButton(root, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
+        addButton(root, "Executar bateria de testes", v -> runSelfTests());
+        addButton(root, "Testar abertura do Kbase", v -> testKbase());
+        addButton(root, "Salvar relatório TXT", v -> saveReport());
+        addButton(root, "Copiar relatório", v -> copyReport());
+        addButton(root, "Compartilhar relatório", v -> shareReport());
+
+        ScrollView scroll = new ScrollView(this);
+        reportView = new TextView(this);
+        reportView.setTextSize(12);
+        reportView.setTextIsSelectable(true);
+        reportView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        reportView.setPadding(0, dp(8), 0, dp(16));
+        scroll.addView(reportView);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        setContentView(root);
+        refresh();
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void addButton(LinearLayout root, String label, View.OnClickListener listener) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setOnClickListener(listener);
+        root.addView(button);
+    }
+
+    private void refresh() {
+        StringBuilder out = new StringBuilder();
+        out.append("Mate 9 Vulkan Engine - diagnóstico no UID do aplicativo\n");
+        out.append("Data: ").append(new Date()).append('\n');
+        out.append("App UID: ").append(Process.myUid()).append('\n');
+        out.append("App PID: ").append(Process.myPid()).append('\n');
+        out.append("Pacote: ").append(getPackageName()).append('\n');
+        out.append("Sem root; nenhuma permissão Android especial.\n");
+
+        section(out, "ANDROID / BUILD");
+        line(out, "Manufacturer", Build.MANUFACTURER);
+        line(out, "Brand", Build.BRAND);
+        line(out, "Model", Build.MODEL);
+        line(out, "Device", Build.DEVICE);
+        line(out, "Product", Build.PRODUCT);
+        line(out, "Board", Build.BOARD);
+        line(out, "Hardware", Build.HARDWARE);
+        line(out, "Android", Build.VERSION.RELEASE);
+        line(out, "SDK", String.valueOf(Build.VERSION.SDK_INT));
+        line(out, "Security patch", Build.VERSION.SECURITY_PATCH);
+        line(out, "Build ID", Build.ID);
+        line(out, "Fingerprint", Build.FINGERPRINT);
+        line(out, "Supported ABIs", join(Build.SUPPORTED_ABIS));
+        line(out, "Kernel", System.getProperty("os.version"));
+        line(out, "CPU count", String.valueOf(Runtime.getRuntime().availableProcessors()));
+
+        section(out, "SELECTED SYSTEM PROPERTIES");
+        String[] props = {
+                "ro.board.platform", "ro.hardware", "ro.product.cpu.abi",
+                "ro.product.cpu.abilist", "ro.opengles.version"
+        };
+        for (String key : props) line(out, key, getprop(key));
+
+        section(out, "CPU DETAILS (FILTERED)");
+        appendFiltered(out, "/proc/cpuinfo", new String[] {
+                "processor", "Processor", "model name", "BogoMIPS", "Features",
+                "CPU architecture", "CPU implementer", "CPU variant", "CPU part", "CPU revision"
+        }, 64);
+
+        section(out, "KERNEL VERSION");
+        appendLines(out, "/proc/version", 2);
+
+        section(out, "MEMORY SUMMARY");
+        appendLines(out, "/proc/meminfo", 16);
+
+        section(out, "KBASE MODULE");
+        appendMatches(out, "/proc/modules", new String[] {"mali", "kbase", "ump"}, 30);
+        appendLines(out, "/sys/module/mali_kbase/version", 4);
+        appendLines(out, "/sys/module/mali/version", 4);
+
+        section(out, "KBASE DEVICE NODE - APP UID");
+        File node = new File("/dev/mali0");
+        line(out, "Path", node.getAbsolutePath());
+        line(out, "Exists", String.valueOf(node.exists()));
+        line(out, "Can read metadata", String.valueOf(node.canRead()));
+        line(out, "Can write metadata", String.valueOf(node.canWrite()));
+        out.append("Metadata flags are not a replacement for the explicit open test.\n");
+
+        section(out, "GRAPHICS FEATURES FROM ANDROID");
+        try {
+            android.content.pm.FeatureInfo[] features =
+                    getPackageManager().getSystemAvailableFeatures();
+            int found = 0;
+            for (android.content.pm.FeatureInfo feature : features) {
+                if (feature.name == null) continue;
+                String lower = feature.name.toLowerCase(Locale.ROOT);
+                if (lower.contains("vulkan") || lower.contains("opengles")
+                        || lower.contains("graphics")) {
+                    out.append(feature.name).append(" version=")
+                            .append(feature.version).append('\n');
+                    found++;
+                }
+            }
+            if (found == 0) out.append("No Vulkan/OpenGL feature names returned.\n");
+        } catch (Throwable error) {
+            out.append("Feature query error: ").append(describe(error)).append('\n');
+        }
+
+        section(out, "SYSTEM EGL / OPENGL ES RENDERER");
+        appendEglRenderer(out);
+
+        section(out, "SYSTEM GPU LIBRARIES");
+        listMatches(out, "/vendor/lib64/egl", new String[] {"mali", "vulkan"});
+        listMatches(out, "/vendor/lib64/hw", new String[] {"mali", "vulkan"});
+        listMatches(out, "/system/lib64/hw", new String[] {"mali", "vulkan"});
+        listMatches(out, "/vendor/lib/egl", new String[] {"mali", "vulkan"});
+        listMatches(out, "/vendor/lib/hw", new String[] {"mali", "vulkan"});
+
+        section(out, "SELINUX PROCESS CONTEXT");
+        appendLines(out, "/proc/self/attr/current", 1);
+
+        section(out, "LIMITATIONS");
+        out.append("- This app runs as its own UID; ADB-shell permissions are different.\n");
+        out.append("- Kbase open does not query UAPI and does not prove PanVK compatibility.\n");
+        out.append("- No custom Vulkan ICD is loaded and no rendering test is executed.\n");
+        out.append("- No root, storage, internet or other runtime permission is requested.\n");
+
+        report = out.toString();
+        reportView.setText(report);
+    }
+
+
+
+    private File getImportedDriverFile() {
+        File directory = new File(getFilesDir(), "drivers");
+        return new File(directory, "libvulkan_panfrost.so");
+    }
+
+    private void importPanvkDriver() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_TITLE, "Selecione o driver PanVK (.so ou ZIP)");
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_DRIVER);
+        } catch (Throwable error) {
+            Toast.makeText(this, "Não foi possível abrir o seletor: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void importDriverFromUri(Uri uri) {
+        File directory = new File(getFilesDir(), "drivers");
+        if (!directory.exists() && !directory.mkdirs()) {
+            Toast.makeText(this, "Não foi possível criar a pasta privada do driver.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        File destination = getImportedDriverFile();
+        File temporary = new File(directory, "libvulkan_panfrost.so.part");
+        long copied = 0;
+        boolean extractedFromZip = false;
+        try (InputStream source = getContentResolver().openInputStream(uri)) {
+            if (source == null) throw new IOException("Não foi possível abrir o arquivo selecionado.");
+            BufferedInputStream buffered = new BufferedInputStream(source);
+            buffered.mark(4);
+            int magic0 = buffered.read();
+            int magic1 = buffered.read();
+            buffered.reset();
+            extractedFromZip = magic0 == 0x50 && magic1 == 0x4b;
+
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                if (extractedFromZip) {
+                    boolean found = false;
+                    try (ZipInputStream zip = new ZipInputStream(buffered)) {
+                        ZipEntry entry;
+                        while ((entry = zip.getNextEntry()) != null) {
+                            String entryName = entry.getName();
+                            int slash = entryName.lastIndexOf('/');
+                            String baseName = slash >= 0 ? entryName.substring(slash + 1) : entryName;
+                            if (!entry.isDirectory() && "libvulkan_panfrost.so".equals(baseName)) {
+                                copied = copyLimited(zip, output);
+                                found = true;
+                                break;
+                            }
+                            zip.closeEntry();
+                        }
+                    }
+                    if (!found) {
+                        throw new IOException("O ZIP não contém libvulkan_panfrost.so.");
+                    }
+                } else {
+                    copied = copyLimited(buffered, output);
+                }
+                output.flush();
+            }
+        } catch (Throwable error) {
+            temporary.delete();
+            Toast.makeText(this, "Falha ao importar driver: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        try (RandomAccessFile elf = new RandomAccessFile(temporary, "r")) {
+            if (elf.length() < 64) throw new IOException("Arquivo muito pequeno para ser uma biblioteca ELF.");
+            byte[] header = new byte[20];
+            elf.readFully(header);
+            boolean validElf64Arm64 = header[0] == 0x7f && header[1] == 'E'
+                    && header[2] == 'L' && header[3] == 'F'
+                    && header[4] == 2 && header[5] == 1
+                    && header[18] == (byte) 0xb7 && header[19] == 0;
+            if (!validElf64Arm64) {
+                throw new IOException("O arquivo não é ELF64 AArch64 (ARM64). O driver não foi instalado.");
+            }
+        } catch (Throwable error) {
+            temporary.delete();
+            Toast.makeText(this, "Driver rejeitado: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (destination.exists() && !destination.delete()) {
+            temporary.delete();
+            Toast.makeText(this, "Não foi possível substituir o driver anterior.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!temporary.renameTo(destination)) {
+            temporary.delete();
+            Toast.makeText(this, "Não foi possível finalizar a importação do driver.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        // The app targets API 28 intentionally. The imported file stays inside private app storage.
+        // Read/execute is required by the dynamic linker; owner write is removed after import.
+        boolean permissionsOk = destination.setReadable(true, true)
+                && destination.setExecutable(true, true)
+                && destination.setWritable(false, false);
+        if (!permissionsOk) {
+            destination.delete();
+            Toast.makeText(this, "Não foi possível preparar as permissões privadas do driver.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        String hash = sha256(destination);
+        String entry = "\n\nPANVK DRIVER IMPORT\nSource: " + (extractedFromZip ? "ZIP package" : "ELF file")
+                + "\nPath: " + destination.getAbsolutePath()
+                + "\nSize: " + destination.length() + " bytes"
+                + "\nSHA-256: " + hash
+                + "\nELF check: PASS (ELF64 / AArch64)"
+                + "\nNota: a importação não carrega nem ativa o driver. Use Executar bateria de testes.\n";
+        appendReport(entry);
+        Toast.makeText(this, "Driver importado e verificado. Ainda não foi carregado.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private static long copyLimited(InputStream input, OutputStream output) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long copied = 0;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            copied += count;
+            if (copied > 180L * 1024L * 1024L) {
+                throw new IOException("A biblioteca excede o limite de 180 MiB.");
+            }
+            output.write(buffer, 0, count);
+        }
+        return copied;
+    }
+
+    private static String sha256(File file) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream input = new FileInputStream(file)) {
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+            }
+            StringBuilder result = new StringBuilder();
+            for (byte value : digest.digest()) result.append(String.format(Locale.ROOT, "%02x", value));
+            return result.toString();
+        } catch (Throwable error) {
+            return "unavailable: " + describe(error);
+        }
+    }
+
+    private void runSelfTests() {
+        Toast.makeText(this, "Executando testes do motor, sem jogos ou emuladores.",
+                Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            StringBuilder tests = new StringBuilder();
+            tests.append("\n\n============================================================\n");
+            tests.append("MATE 9 VULKAN ENGINE - TESTE INDEPENDENTE\n");
+            tests.append("============================================================\n");
+            tests.append("Timestamp: ").append(new Date()).append('\n');
+            tests.append("App UID: ").append(Process.myUid()).append('\n');
+
+            boolean arm64 = false;
+            for (String abi : Build.SUPPORTED_ABIS) {
+                if ("arm64-v8a".equals(abi)) arm64 = true;
+            }
+            tests.append(arm64 ? "PASS" : "FAIL")
+                    .append(": ABI arm64-v8a: ").append(join(Build.SUPPORTED_ABIS)).append('\n');
+            tests.append(Build.VERSION.SDK_INT >= 28 ? "PASS" : "FAIL")
+                    .append(": Android API ").append(Build.VERSION.SDK_INT).append('\n');
+
+            File kbase = new File("/dev/mali0");
+            tests.append(kbase.exists() ? "PASS" : "BLOCKED")
+                    .append(": nó /dev/mali0 ")
+                    .append(kbase.exists() ? "existe" : "não encontrado ou oculto pelo sistema")
+                    .append('\n');
+
+            if (kbase.exists()) {
+                try (FileInputStream ignored = new FileInputStream(kbase)) {
+                    tests.append("PASS: Kbase open O_RDONLY pelo UID do APK.\n");
+                } catch (Throwable error) {
+                    tests.append("FAIL: Kbase open O_RDONLY: ").append(describe(error)).append('\n');
+                }
+                try (RandomAccessFile ignored = new RandomAccessFile(kbase, "rw")) {
+                    tests.append("PASS: Kbase open O_RDWR pelo UID do APK (nenhum dado escrito).\n");
+                } catch (Throwable error) {
+                    tests.append("FAIL: Kbase open O_RDWR: ").append(describe(error)).append('\n');
+                }
+            } else {
+                tests.append("BLOCKED: teste de abertura Kbase não executado.\n");
+            }
+
+            tests.append("\nCONSULTA OFICIAL KBASE JM / IDENTIFICAÇÃO DE GPU\n");
+            try {
+                tests.append(nativeProbeKbase());
+            } catch (Throwable error) {
+                tests.append("FAIL: consulta Kbase nativa: ")
+                        .append(describe(error)).append('\n');
+            }
+
+            File driver = getImportedDriverFile();
+            if (driver.isFile()) {
+                tests.append("INFO: driver importado; tamanho=").append(driver.length())
+                        .append(" bytes; SHA-256=").append(sha256(driver)).append('\n');
+                long pssBeforeKb = android.os.Debug.getPss();
+                long nativeHeapBeforeBytes = android.os.Debug.getNativeHeapAllocatedSize();
+                long stabilityStartNanos = System.nanoTime();
+                try {
+                    String firstCycle = nativeRunPanvkTests(driver.getAbsolutePath());
+                    tests.append("\n--- PANVK INITIALIZATION CYCLE 1/2 ---\n");
+                    tests.append(firstCycle);
+
+                    boolean firstCyclePass =
+                            firstCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
+                            && firstCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
+                            && firstCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
+                            && firstCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
+                            && !firstCycle.contains("MESA: error:")
+                            && !firstCycle.contains("VK_ERROR_DEVICE_LOST")
+                            && !firstCycle.contains("MEM_FREE(");
+
+                    if (firstCyclePass) {
+                        String secondCycle = nativeRunPanvkTests(driver.getAbsolutePath());
+                        tests.append("\n--- PANVK INITIALIZATION CYCLE 2/2 (REOPEN / CLEANUP) ---\n");
+                        tests.append(secondCycle);
+                        boolean secondCyclePass =
+                                secondCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
+                                && secondCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
+                                && secondCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
+                                && secondCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
+                                && !secondCycle.contains("MESA: error:")
+                                && !secondCycle.contains("VK_ERROR_DEVICE_LOST")
+                                && !secondCycle.contains("MEM_FREE(");
+                        tests.append(secondCyclePass ? "PASS" : "FAIL")
+                                .append(": second PanVK initialization, compute, graphics and cleanup cycle.\n");
+                    } else {
+                        tests.append("SKIP: second PanVK initialization not attempted because cycle 1 did not pass all stability gates.\n");
+                    }
+                } catch (Throwable error) {
+                    tests.append("FAIL: chamada JNI do teste Vulkan: ")
+                            .append(describe(error)).append('\n');
+                }
+                long stabilityElapsedMs = (System.nanoTime() - stabilityStartNanos) / 1000000L;
+                long pssAfterKb = android.os.Debug.getPss();
+                long nativeHeapAfterBytes = android.os.Debug.getNativeHeapAllocatedSize();
+                tests.append("Stability suite elapsed: ").append(stabilityElapsedMs).append(" ms\n");
+                tests.append("Process PSS before/after: ").append(pssBeforeKb).append("/")
+                        .append(pssAfterKb).append(" kB (delta ")
+                        .append(pssAfterKb - pssBeforeKb).append(" kB)\n");
+                tests.append("Native heap before/after: ").append(nativeHeapBeforeBytes).append("/")
+                        .append(nativeHeapAfterBytes).append(" bytes (delta ")
+                        .append(nativeHeapAfterBytes - nativeHeapBeforeBytes).append(" bytes)\n");
+                tests.append("Memory deltas are informational; no pass/fail threshold is inferred from one sample.\n");
+            } else {
+                tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
+                tests.append("A GPU/EGL do sistema será registrada como referência, mas não contará como aprovação do PanVK.\n");
+            }
+
+            tests.append("\nTESTES PLANEJADOS PARA AS PRÓXIMAS FASES\n");
+            tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\n");
+            tests.append("PENDENTE: 300 frames apresentados na tela e recriação do swapchain.\n");
+            tests.append("PENDENTE: soak térmico prolongado e baseline de FPS em janela Android real.\n");
+            tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
+
+            runOnUiThread(() -> {
+                appendReport(tests.toString());
+                Toast.makeText(this, "Bateria de testes concluída. Salve o TXT.",
+                        Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-engine-selftest").start();
+    }
+
+    private void appendReport(String text) {
+        report += text;
+        if (reportView != null) reportView.setText(report);
+    }
+
+    private void saveReport() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "mate9-vulkan-diagnostics.txt");
+        try {
+            startActivityForResult(intent, REQUEST_CREATE_REPORT);
+        } catch (Throwable error) {
+            Toast.makeText(this, "Não foi possível abrir o salvamento: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+
+        Uri uri = data.getData();
+        if (requestCode == REQUEST_CREATE_REPORT) {
+            try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new IOException("The selected document provider returned no output stream");
+                output.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                output.flush();
+                Toast.makeText(this, "Relatório TXT salvo.", Toast.LENGTH_LONG).show();
+            } catch (Throwable error) {
+                Toast.makeText(this, "Falha ao salvar TXT: " + describe(error),
+                        Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == REQUEST_IMPORT_DRIVER) {
+            importDriverFromUri(uri);
+        }
+    }
+
+    private static void appendEglRenderer(StringBuilder out) {
+        EGLDisplay display = EGL14.EGL_NO_DISPLAY;
+        EGLContext context = EGL14.EGL_NO_CONTEXT;
+        EGLSurface surface = EGL14.EGL_NO_SURFACE;
+        boolean initialized = false;
+        try {
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            if (display == EGL14.EGL_NO_DISPLAY) {
+                throw new IllegalStateException("eglGetDisplay failed");
+            }
+            int[] version = new int[2];
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+                throw new IllegalStateException("eglInitialize failed: " + eglError());
+            }
+            initialized = true;
+
+            int[] configAttributes = {
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_NONE
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] configCount = new int[1];
+            if (!EGL14.eglChooseConfig(display, configAttributes, 0,
+                    configs, 0, 1, configCount, 0) || configCount[0] < 1) {
+                throw new IllegalStateException("eglChooseConfig failed: " + eglError());
+            }
+
+            int[] contextAttributes = {
+                    EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+                    EGL14.EGL_NONE
+            };
+            context = EGL14.eglCreateContext(display, configs[0],
+                    EGL14.EGL_NO_CONTEXT, contextAttributes, 0);
+            if (context == EGL14.EGL_NO_CONTEXT) {
+                throw new IllegalStateException("eglCreateContext failed: " + eglError());
+            }
+
+            int[] surfaceAttributes = {
+                    EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE
+            };
+            surface = EGL14.eglCreatePbufferSurface(display, configs[0],
+                    surfaceAttributes, 0);
+            if (surface == EGL14.EGL_NO_SURFACE) {
+                throw new IllegalStateException("eglCreatePbufferSurface failed: " + eglError());
+            }
+            if (!EGL14.eglMakeCurrent(display, surface, surface, context)) {
+                throw new IllegalStateException("eglMakeCurrent failed: " + eglError());
+            }
+
+            line(out, "EGL version", EGL14.eglQueryString(display, EGL14.EGL_VERSION));
+            line(out, "EGL vendor", EGL14.eglQueryString(display, EGL14.EGL_VENDOR));
+            line(out, "GL vendor", GLES20.glGetString(GLES20.GL_VENDOR));
+            line(out, "GL renderer", GLES20.glGetString(GLES20.GL_RENDERER));
+            line(out, "GL version", GLES20.glGetString(GLES20.GL_VERSION));
+        } catch (Throwable error) {
+            out.append("EGL renderer probe failed: ").append(describe(error)).append('\n');
+        } finally {
+            if (display != EGL14.EGL_NO_DISPLAY) {
+                if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
+                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context);
+                if (initialized) {
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    EGL14.eglTerminate(display);
+                }
+            }
+        }
+    }
+
+    private static String eglError() {
+        return String.format(Locale.ROOT, "0x%04x", EGL14.eglGetError());
+    }
+
+    private void testKbase() {
+        StringBuilder result = new StringBuilder();
+        result.append("\n\n============================================================\n");
+        result.append("KBASE OPEN TEST - APP UID ").append(Process.myUid()).append('\n');
+        result.append("Open and close only. No read, write or ioctl.\n");
+
+        File node = new File("/dev/mali0");
+        if (!node.exists()) {
+            result.append("RESULT: /dev/mali0 does not exist.\n");
+        } else {
+            try (FileInputStream ignored = new FileInputStream(node)) {
+                result.append("O_RDONLY: OPEN_OK\n");
+            } catch (Throwable error) {
+                result.append("O_RDONLY: OPEN_FAILED: ").append(describe(error)).append('\n');
+            }
+
+            try (RandomAccessFile ignored = new RandomAccessFile(node, "rw")) {
+                result.append("O_RDWR: OPEN_OK (no data written)\n");
+            } catch (Throwable error) {
+                result.append("O_RDWR: OPEN_FAILED: ").append(describe(error)).append('\n');
+            }
+        }
+
+        result.append("END KBASE OPEN TEST\n");
+        appendReport(result.toString());
+    }
+
+    private void copyReport() {
+        ClipboardManager clipboard =
+                (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Mate 9 diagnostics", report));
+            Toast.makeText(this, "Relatório copiado.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void shareReport() {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_SUBJECT, "Mate 9 Vulkan Diagnostics");
+        intent.putExtra(Intent.EXTRA_TEXT, report);
+        startActivity(Intent.createChooser(intent, "Compartilhar diagnóstico"));
+    }
+
+    private String getprop(String key) {
+        java.lang.Process process = null;
+        try {
+            process = new ProcessBuilder("/system/bin/getprop", key)
+                    .redirectErrorStream(true).start();
+            StringBuilder value = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) value.append(line);
+            }
+            process.waitFor();
+            return value.toString();
+        } catch (Throwable error) {
+            if (process != null) process.destroy();
+            return "(unavailable: " + describe(error) + ")";
+        }
+    }
+
+    private static void section(StringBuilder out, String title) {
+        out.append("\n============================================================\n");
+        out.append(title).append('\n');
+        out.append("------------------------------------------------------------\n");
+    }
+
+    private static void line(StringBuilder out, String key, String value) {
+        out.append(key).append(": ")
+                .append(value == null ? "(unavailable)" : value).append('\n');
+    }
+
+    private static String join(String[] values) {
+        if (values == null || values.length == 0) return "(unavailable)";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) out.append(", ");
+            out.append(values[i]);
+        }
+        return out.toString();
+    }
+
+    private static void appendLines(StringBuilder out, String path, int maxLines) {
+        File file = new File(path);
+        if (!file.isFile() || !file.canRead()) {
+            out.append(path).append(": not readable\n");
+            return;
+        }
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String value;
+            int count = 0;
+            while (count < maxLines && (value = reader.readLine()) != null) {
+                out.append(value).append('\n');
+                count++;
+            }
+        } catch (Throwable error) {
+            out.append(path).append(": ").append(describe(error)).append('\n');
+        }
+    }
+
+    private static void appendFiltered(StringBuilder out, String path,
+                                       String[] prefixes, int maxLines) {
+        File file = new File(path);
+        if (!file.isFile() || !file.canRead()) {
+            out.append(path).append(": not readable\n");
+            return;
+        }
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String value;
+            int count = 0;
+            while (count < maxLines && (value = reader.readLine()) != null) {
+                for (String prefix : prefixes) {
+                    if (value.startsWith(prefix)) {
+                        out.append(value).append('\n');
+                        count++;
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable error) {
+            out.append(path).append(": ").append(describe(error)).append('\n');
+        }
+    }
+
+    private static void appendMatches(StringBuilder out, String path,
+                                      String[] needles, int maxLines) {
+        File file = new File(path);
+        if (!file.isFile() || !file.canRead()) {
+            out.append(path).append(": not readable\n");
+            return;
+        }
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String value;
+            int count = 0;
+            while (count < maxLines && (value = reader.readLine()) != null) {
+                String lower = value.toLowerCase(Locale.ROOT);
+                for (String needle : needles) {
+                    if (lower.contains(needle)) {
+                        out.append(value).append('\n');
+                        count++;
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable error) {
+            out.append(path).append(": ").append(describe(error)).append('\n');
+        }
+    }
+
+    private static void listMatches(StringBuilder out, String path, String[] needles) {
+        File dir = new File(path);
+        File[] files = dir.listFiles();
+        if (files == null) {
+            out.append(path).append(": unavailable\n");
+            return;
+        }
+        int count = 0;
+        for (File file : files) {
+            String lower = file.getName().toLowerCase(Locale.ROOT);
+            for (String needle : needles) {
+                if (lower.contains(needle)) {
+                    out.append(file.getAbsolutePath()).append('\n');
+                    count++;
+                    break;
+                }
+            }
+        }
+        if (count == 0) out.append(path).append(": no matching libraries\n");
+    }
+
+    private static String describe(Throwable error) {
+        String message = error.getMessage();
+        return error.getClass().getSimpleName()
+                + (message == null ? "" : ": " + message);
+    }
+}

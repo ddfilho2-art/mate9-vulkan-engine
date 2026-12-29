@@ -1,0 +1,33 @@
+name: Validate PowerShell scripts
+
+on:
+  push:
+    branches: ["main", "bringup/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  powershell-parse:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Parse diagnostic collector
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $path = (Resolve-Path "scripts/collect-mate9-diagnostics.ps1").Path
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            $path,
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+
+          Write-Host "PowerShell syntax validation passed."

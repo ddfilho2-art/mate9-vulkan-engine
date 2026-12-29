@@ -44,24 +44,27 @@ Nenhum desses projetos será copiado integralmente sem análise de licença, dep
 
 ## Primeira atividade no aparelho
 
-Pré-requisitos: Windows com Android Platform Tools (`adb`), depuração USB habilitada e computador autorizado no telefone.
+**O caminho principal é instalar o APK, sem ADB e sem terminal:**
 
-Execute no PowerShell, a partir da raiz deste repositório:
+1. Na aba Actions deste repositório, abra a execução mais recente e bem-sucedida de `Build Mate 9 diagnostic APK`.
+2. Baixe o artefato `mate9-vulkan-diagnostics-apk` e extraia `app-debug.apk`.
+3. Transfira o APK ao Mate 9, abra-o no gerenciador de arquivos ou baixe-o diretamente no telefone.
+4. Autorize a instalação dessa fonte quando o Android solicitar.
+5. Abra `Mate 9 Vulkan Diagnostics` e toque em `Executar bateria de testes`.
+6. O relatório deverá incluir acesso ao Kbase pelo UID do APK, negociação JM e propriedades brutas da GPU. Salve o TXT em Downloads e anexe-o nesta conversa.
 
-```powershell
-.\scripts\collect-mate9-diagnostics.ps1
-```
+O APK usa minSdk/targetSdk 28, não pede permissões especiais e não precisa de ADB, Termux ou outro aplicativo de terminal. A consulta Kbase utiliza apenas os ioctls documentados de negociação e propriedades; não submete jobs à GPU.
 
-O relatório será gravado em `diagnostics/output/`. Anexe o TXT gerado nesta conversa ou abra uma issue privada com o resultado. O script é somente leitura: não altera propriedades, permissões, arquivos, partições ou firmware.
+Quando tivermos um driver PanVK Android/Bionic validado para importação, o botão `Importar driver PanVK (.so ou ZIP)` permitirá carregá-lo no teste isolado. A bancada então executará compute e renderização offscreen, sem jogos ou emuladores.
 
-O relatório do ADB representa o contexto do usuário `shell`. A etapa seguinte fará uma verificação separada sob o UID de um APK, que é a evidência necessária para decidir se PanVK pode abrir `/dev/mali0` sem root.
+O script PowerShell em `scripts/collect-mate9-diagnostics.ps1` permanece como alternativa complementar via ADB, mas não é obrigatório.
 
 ## Estrutura
 
 - `scripts/`: coleta e validação no host.
 - `diagnostics/`: instruções e relatórios locais (saídas não são versionadas).
 - `docs/`: arquitetura, decisões técnicas e critérios de aceite.
-- `android-app/`: aplicativo de diagnóstico/bring-up, a ser criado após a identificação da UAPI.
+- `android-app/`: APK de diagnóstico para Android 9, com teste de acesso ao Kbase pelo UID do aplicativo.
 - `runtime/`: integração do driver e runtime de jogos, após os gates de compatibilidade.
 
 ## Regras de segurança do projeto
@@ -73,6 +76,10 @@ O relatório do ADB representa o contexto do usuário `shell`. A etapa seguinte 
 - Toda build deve registrar commit-fonte, toolchain, API NDK, hashes e logs de teste.
 - Um crash deve gerar relatório recuperável; testes de carga só serão feitos depois dos testes curtos.
 
+## Testes independentes do motor
+
+A bancada nativa inclui consulta da UAPI JM e propriedades do Kbase pelo UID do APK, importação com validação ELF64/AArch64 e SHA-256, carregamento direto do PanVK ICD, enumeração Vulkan, memória, compute SPIR-V com leitura exata (`0x12345678`) e renderização de triângulo offscreen 32×32 com comparação de pixels. A próxima fase é Android Surface/Swapchain, resize/recreate e estabilidade repetida. Nenhum jogo ou emulador é necessário para as provas do driver. Ver [docs/SELF_TEST_SUITE.md](docs/SELF_TEST_SUITE.md).
+
 ## Estado atual
 
-Ver [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) e [docs/TECHNICAL_BASELINE.md](docs/TECHNICAL_BASELINE.md). O primeiro gate pendente é executar a coleta ADB e confirmar o hardware/software instalado.
+Ver [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md), [docs/TECHNICAL_BASELINE.md](docs/TECHNICAL_BASELINE.md) e [docs/SELF_TEST_SUITE.md](docs/SELF_TEST_SUITE.md). A etapa manual será instalar o APK, importar o PanVK `.so` quando a build compatível estiver pronta e enviar o TXT gerado no telefone.
