@@ -25,18 +25,24 @@ APK output:
 
 The debug package id is com.ddfilho2.mate9vulkan.debug.
 
-## Install
+## Install without ADB (preferred)
 
-Install from the APK file or with ADB:
+1. Download the GitHub Actions artifact `mate9-vulkan-diagnostics-apk` from the latest successful `Build Mate 9 diagnostic APK` workflow run.
+2. Extract `app-debug.apk` from the downloaded ZIP.
+3. Transfer the APK to the phone, or download it directly on the phone.
+4. Open the APK in Files / the file manager / the browser and approve the Android package-installer prompt.
+5. The debug package id is `com.ddfilho2.mate9vulkan.debug`.
+
+ADB is optional. For a computer-side install only, use:
 
     adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Run
 
 1. Open Mate 9 Vulkan Diagnostics.
-2. Review the device/build, kernel, CPU, memory, graphics-feature and system-library report.
+2. Review the device/build, kernel, CPU, memory, graphics-feature, EGL renderer and system-library report.
 3. Press Testar abertura do Kbase. The app attempts O_RDONLY and O_RDWR open on /dev/mali0 and closes the file descriptors immediately.
-4. Press Copiar relatório or Compartilhar relatório to send the text report.
+4. Press Salvar relatório TXT and choose Downloads or Documents. Copy and Share remain available too.
 
 The Kbase open test is an explicit user action. It does not run automatically when the app opens.
 
