@@ -9,6 +9,8 @@
 #include <time.h>
 
 #include "compute_test_spv.h"
+#include "offscreen_vert_spv.h"
+#include "offscreen_frag_spv.h"
 
 #define REPORT_CAPACITY 32768
 
@@ -161,6 +163,18 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkExtensionProperties *device_extensions = NULL;
+    VkImage offscreen_image = VK_NULL_HANDLE;
+    VkDeviceMemory offscreen_image_memory = VK_NULL_HANDLE;
+    VkImageView offscreen_image_view = VK_NULL_HANDLE;
+    VkRenderPass offscreen_render_pass = VK_NULL_HANDLE;
+    VkFramebuffer offscreen_framebuffer = VK_NULL_HANDLE;
+    VkPipelineLayout graphics_pipeline_layout = VK_NULL_HANDLE;
+    VkShaderModule offscreen_vertex_shader = VK_NULL_HANDLE;
+    VkShaderModule offscreen_fragment_shader = VK_NULL_HANDLE;
+    VkPipeline graphics_pipeline = VK_NULL_HANDLE;
+    VkBuffer readback_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory readback_memory = VK_NULL_HANDLE;
+    void *readback_mapped = NULL;
     void *mapped = NULL;
     PFN_vkGetDeviceProcAddr gdpa = NULL;
 
@@ -284,12 +298,21 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
                 && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0) {
             queue_family = i;
         }
+        if (families[i].queueCount > 0
+                && (families[i].queueFlags & (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT))
+                    == (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) {
+            queue_family = i;
+            break;
+        }
     }
     if (queue_family == UINT32_MAX) {
         reportf("FAIL: no compute-capable queue family.\n");
         goto cleanup;
     }
-    reportf("PASS: selected compute queue family %u.\n", queue_family);
+    reportf("PASS: selected compute queue family %u (flags=0x%x).\\n",
+            queue_family, families[queue_family].queueFlags);
+    VkBool32 graphics_queue_supported =
+            (families[queue_family].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
 
     VkPhysicalDeviceFeatures supported_features;
     memset(&supported_features, 0, sizeof(supported_features));
@@ -357,6 +380,22 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     LOAD_DEVICE(PFN_vkCmdBindDescriptorSets, cmd_bind_descriptor_sets, "CmdBindDescriptorSets");
     LOAD_DEVICE(PFN_vkCmdDispatch, cmd_dispatch, "CmdDispatch");
     LOAD_DEVICE(PFN_vkCmdPipelineBarrier, cmd_pipeline_barrier, "CmdPipelineBarrier");
+    LOAD_DEVICE(PFN_vkCreateImage, create_image, "CreateImage");
+    LOAD_DEVICE(PFN_vkGetImageMemoryRequirements, get_image_memory_requirements, "GetImageMemoryRequirements");
+    LOAD_DEVICE(PFN_vkBindImageMemory, bind_image_memory, "BindImageMemory");
+    LOAD_DEVICE(PFN_vkDestroyImage, destroy_image, "DestroyImage");
+    LOAD_DEVICE(PFN_vkCreateImageView, create_image_view, "CreateImageView");
+    LOAD_DEVICE(PFN_vkDestroyImageView, destroy_image_view, "DestroyImageView");
+    LOAD_DEVICE(PFN_vkCreateRenderPass, create_render_pass, "CreateRenderPass");
+    LOAD_DEVICE(PFN_vkDestroyRenderPass, destroy_render_pass, "DestroyRenderPass");
+    LOAD_DEVICE(PFN_vkCreateFramebuffer, create_framebuffer, "CreateFramebuffer");
+    LOAD_DEVICE(PFN_vkDestroyFramebuffer, destroy_framebuffer, "DestroyFramebuffer");
+    LOAD_DEVICE(PFN_vkCreateGraphicsPipelines, create_graphics_pipelines, "CreateGraphicsPipelines");
+    LOAD_DEVICE(PFN_vkCmdBeginRenderPass, cmd_begin_render_pass, "CmdBeginRenderPass");
+    LOAD_DEVICE(PFN_vkCmdEndRenderPass, cmd_end_render_pass, "CmdEndRenderPass");
+    LOAD_DEVICE(PFN_vkCmdDraw, cmd_draw, "CmdDraw");
+    LOAD_DEVICE(PFN_vkCmdCopyImageToBuffer, cmd_copy_image_to_buffer, "CmdCopyImageToBuffer");
+    LOAD_DEVICE(PFN_vkResetCommandBuffer, reset_command_buffer, "ResetCommandBuffer");
 
     VkQueue queue = VK_NULL_HANDLE;
     get_device_queue(device, queue_family, 0, &queue);
@@ -523,7 +562,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
 
     VkCommandPoolCreateInfo command_pool_info = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
         .queueFamilyIndex = queue_family
     };
     result = create_command_pool(device, &command_pool_info, NULL, &command_pool);
@@ -653,9 +692,514 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     reportf("PASS: GPU compute shader wrote the exact expected value.\n");
     reportf("PASS: PanVK core smoke + compute validation completed.\n");
 
+    if (!graphics_queue_supported) {
+        reportf("SKIP: selected Vulkan queue family has no GRAPHICS capability; offscreen rendering not run.\n");
+    } else if ((rgba_properties.optimalTilingFeatures
+                & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT))
+                != (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)) {
+        reportf("SKIP: RGBA8 optimal image does not advertise COLOR_ATTACHMENT + TRANSFER_SRC.\n");
+    } else {
+        const uint32_t render_width = 32;
+        const uint32_t render_height = 32;
+        const VkDeviceSize readback_size = (VkDeviceSize)render_width * render_height * 4u;
+
+        VkImageCreateInfo image_info = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .extent = { render_width, render_height, 1 },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
+        };
+        result = create_image(device, &image_info, NULL, &offscreen_image);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen vkCreateImage returned %s (%d).\n", vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        VkMemoryRequirements image_requirements;
+        memset(&image_requirements, 0, sizeof(image_requirements));
+        get_image_memory_requirements(device, offscreen_image, &image_requirements);
+        uint32_t image_memory_type = UINT32_MAX;
+        VkMemoryPropertyFlags image_memory_flags = 0;
+        for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++) {
+            VkMemoryPropertyFlags flags = memory_properties.memoryTypes[i].propertyFlags;
+            if ((image_requirements.memoryTypeBits & (1u << i)) == 0) continue;
+            if (image_memory_type == UINT32_MAX
+                    || ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0
+                        && (image_memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0)) {
+                image_memory_type = i;
+                image_memory_flags = flags;
+            }
+        }
+        if (image_memory_type == UINT32_MAX) {
+            reportf("FAIL: no memory type supports the RGBA8 image.\n");
+            goto cleanup;
+        }
+        VkMemoryAllocateInfo image_allocation = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = image_requirements.size,
+            .memoryTypeIndex = image_memory_type
+        };
+        result = allocate_memory(device, &image_allocation, NULL, &offscreen_image_memory);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen image memory allocation returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        result = bind_image_memory(device, offscreen_image, offscreen_image_memory, 0);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: vkBindImageMemory returned %s (%d).\n", vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        VkImageViewCreateInfo view_info = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = offscreen_image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .subresourceRange = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1
+            }
+        };
+        result = create_image_view(device, &view_info, NULL, &offscreen_image_view);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: vkCreateImageView returned %s (%d).\n", vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        VkAttachmentDescription attachment = {
+            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+        };
+        VkAttachmentReference color_reference = {
+            .attachment = 0,
+            .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        };
+        VkSubpassDescription subpass = {
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .colorAttachmentCount = 1,
+            .pColorAttachments = &color_reference
+        };
+        VkSubpassDependency dependencies[2] = {
+            {
+                .srcSubpass = VK_SUBPASS_EXTERNAL,
+                .dstSubpass = 0,
+                .srcStageMask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+            },
+            {
+                .srcSubpass = 0,
+                .dstSubpass = VK_SUBPASS_EXTERNAL,
+                .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT,
+                .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT
+            }
+        };
+        VkRenderPassCreateInfo render_pass_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = 1,
+            .pAttachments = &attachment,
+            .subpassCount = 1,
+            .pSubpasses = &subpass,
+            .dependencyCount = 2,
+            .pDependencies = dependencies
+        };
+        result = create_render_pass(device, &render_pass_info, NULL, &offscreen_render_pass);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: vkCreateRenderPass returned %s (%d).\n", vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        VkFramebufferCreateInfo framebuffer_info = {
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = offscreen_render_pass,
+            .attachmentCount = 1,
+            .pAttachments = &offscreen_image_view,
+            .width = render_width,
+            .height = render_height,
+            .layers = 1
+        };
+        result = create_framebuffer(device, &framebuffer_info, NULL, &offscreen_framebuffer);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: vkCreateFramebuffer returned %s (%d).\n", vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        VkShaderModuleCreateInfo vertex_shader_info = {
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = sizeof(mate9_offscreen_vert_spv),
+            .pCode = mate9_offscreen_vert_spv
+        };
+        result = create_shader_module(device, &vertex_shader_info, NULL, &offscreen_vertex_shader);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen vertex shader module returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        VkShaderModuleCreateInfo fragment_shader_info = {
+            .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = sizeof(mate9_offscreen_frag_spv),
+            .pCode = mate9_offscreen_frag_spv
+        };
+        result = create_shader_module(device, &fragment_shader_info, NULL, &offscreen_fragment_shader);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen fragment shader module returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        VkPipelineShaderStageCreateInfo shader_stages[2] = {
+            {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = VK_SHADER_STAGE_VERTEX_BIT,
+                .module = offscreen_vertex_shader,
+                .pName = "main"
+            },
+            {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+                .module = offscreen_fragment_shader,
+                .pName = "main"
+            }
+        };
+        VkPipelineVertexInputStateCreateInfo vertex_input = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO
+        };
+        VkPipelineInputAssemblyStateCreateInfo input_assembly = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+            .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            .primitiveRestartEnable = VK_FALSE
+        };
+        VkViewport viewport = {
+            .x = 0.0f, .y = 0.0f,
+            .width = (float)render_width,
+            .height = (float)render_height,
+            .minDepth = 0.0f, .maxDepth = 1.0f
+        };
+        VkRect2D scissor = {
+            .offset = { 0, 0 },
+            .extent = { render_width, render_height }
+        };
+        VkPipelineViewportStateCreateInfo viewport_state = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+            .viewportCount = 1,
+            .pViewports = &viewport,
+            .scissorCount = 1,
+            .pScissors = &scissor
+        };
+        VkPipelineRasterizationStateCreateInfo rasterization = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+            .depthClampEnable = VK_FALSE,
+            .rasterizerDiscardEnable = VK_FALSE,
+            .polygonMode = VK_POLYGON_MODE_FILL,
+            .cullMode = VK_CULL_MODE_NONE,
+            .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+            .lineWidth = 1.0f
+        };
+        VkPipelineMultisampleStateCreateInfo multisample = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT
+        };
+        VkPipelineColorBlendAttachmentState blend_attachment = {
+            .blendEnable = VK_FALSE,
+            .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+                    | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT
+        };
+        VkPipelineColorBlendStateCreateInfo color_blend = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+            .attachmentCount = 1,
+            .pAttachments = &blend_attachment
+        };
+        VkPipelineLayoutCreateInfo graphics_layout_info = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
+        };
+        result = create_pipeline_layout(device, &graphics_layout_info, NULL,
+                &graphics_pipeline_layout);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen graphics pipeline layout returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        VkGraphicsPipelineCreateInfo graphics_pipeline_info = {
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .stageCount = 2,
+            .pStages = shader_stages,
+            .pVertexInputState = &vertex_input,
+            .pInputAssemblyState = &input_assembly,
+            .pViewportState = &viewport_state,
+            .pRasterizationState = &rasterization,
+            .pMultisampleState = &multisample,
+            .pColorBlendState = &color_blend,
+            .layout = graphics_pipeline_layout,
+            .renderPass = offscreen_render_pass,
+            .subpass = 0,
+            .basePipelineIndex = -1
+        };
+        result = create_graphics_pipelines(device, VK_NULL_HANDLE, 1,
+                &graphics_pipeline_info, NULL, &graphics_pipeline);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: vkCreateGraphicsPipelines returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        VkBufferCreateInfo readback_info = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = readback_size,
+            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE
+        };
+        result = create_buffer(device, &readback_info, NULL, &readback_buffer);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen readback buffer creation returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        VkMemoryRequirements readback_requirements;
+        memset(&readback_requirements, 0, sizeof(readback_requirements));
+        get_buffer_memory_requirements(device, readback_buffer, &readback_requirements);
+        uint32_t readback_type = UINT32_MAX;
+        VkMemoryPropertyFlags readback_flags = 0;
+        for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++) {
+            VkMemoryPropertyFlags flags = memory_properties.memoryTypes[i].propertyFlags;
+            if ((readback_requirements.memoryTypeBits & (1u << i)) == 0
+                    || (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0) continue;
+            if (readback_type == UINT32_MAX
+                    || ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0
+                        && (readback_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)) {
+                readback_type = i;
+                readback_flags = flags;
+            }
+        }
+        if (readback_type == UINT32_MAX) {
+            reportf("FAIL: no HOST_VISIBLE memory type supports offscreen readback.\n");
+            goto cleanup;
+        }
+        VkMemoryAllocateInfo readback_allocation = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = readback_requirements.size,
+            .memoryTypeIndex = readback_type
+        };
+        result = allocate_memory(device, &readback_allocation, NULL, &readback_memory);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen readback memory allocation returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        result = bind_buffer_memory(device, readback_buffer, readback_memory, 0);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen readback bind returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        result = map_memory(device, readback_memory, 0, VK_WHOLE_SIZE, 0, &readback_mapped);
+        if (result != VK_SUCCESS || readback_mapped == NULL) {
+            reportf("FAIL: offscreen readback map returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        result = reset_command_buffer(command_buffer, 0);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: vkResetCommandBuffer before offscreen draw returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        result = begin_command_buffer(command_buffer, &begin_info);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: begin offscreen command buffer returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        VkClearValue clear_value;
+        memset(&clear_value, 0, sizeof(clear_value));
+        clear_value.color.float32[3] = 1.0f;
+        VkRenderPassBeginInfo render_begin = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = offscreen_render_pass,
+            .framebuffer = offscreen_framebuffer,
+            .renderArea = { .offset = { 0, 0 }, .extent = { render_width, render_height } },
+            .clearValueCount = 1,
+            .pClearValues = &clear_value
+        };
+        cmd_begin_render_pass(command_buffer, &render_begin, VK_SUBPASS_CONTENTS_INLINE);
+        cmd_bind_pipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipeline);
+        cmd_draw(command_buffer, 3, 1, 0, 0);
+        cmd_end_render_pass(command_buffer);
+
+        VkBufferImageCopy copy_region = {
+            .bufferOffset = 0,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1
+            },
+            .imageOffset = { 0, 0, 0 },
+            .imageExtent = { render_width, render_height, 1 }
+        };
+        cmd_copy_image_to_buffer(command_buffer, offscreen_image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_buffer, 1, &copy_region);
+        VkBufferMemoryBarrier readback_barrier = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = readback_buffer,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+        };
+        cmd_pipeline_barrier(command_buffer,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                0, 0, NULL, 1, &readback_barrier, 0, NULL);
+        result = end_command_buffer(command_buffer);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: end offscreen command buffer returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        result = reset_fences(device, 1, &fence);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: reset fence before offscreen draw returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        VkSubmitInfo graphics_submit = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1,
+            .pCommandBuffers = &command_buffer
+        };
+        result = queue_submit(queue, 1, &graphics_submit, fence);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen graphics QueueSubmit returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+        result = wait_for_fences(device, 1, &fence, VK_TRUE, 10000000000ULL);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: offscreen graphics fence returned %s (%d).\n",
+                    vk_result_name(result), result);
+            goto cleanup;
+        }
+
+        if ((readback_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
+            PFN_vkInvalidateMappedMemoryRanges invalidate_readback =
+                    (PFN_vkInvalidateMappedMemoryRanges)gdpa(device, "vkInvalidateMappedMemoryRanges");
+            if (invalidate_readback == NULL) {
+                reportf("FAIL: offscreen memory is non-coherent and invalidate API is absent.\n");
+                goto cleanup;
+            }
+            VkMappedMemoryRange readback_range = {
+                .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                .memory = readback_memory,
+                .offset = 0,
+                .size = VK_WHOLE_SIZE
+            };
+            result = invalidate_readback(device, 1, &readback_range);
+            if (result != VK_SUCCESS) {
+                reportf("FAIL: offscreen readback invalidate returned %s (%d).\n",
+                        vk_result_name(result), result);
+                goto cleanup;
+            }
+        }
+
+        const uint8_t *pixels = (const uint8_t *)readback_mapped;
+        size_t center_offset = ((size_t)(render_height / 2) * render_width
+                + (render_width / 2)) * 4u;
+        size_t outside_offset = ((size_t)1 * render_width + 1u) * 4u;
+        const uint8_t *center = pixels + center_offset;
+        const uint8_t *outside = pixels + outside_offset;
+        reportf("Offscreen center pixel RGBA=(%u,%u,%u,%u), expected approx (26,204,51,255).\n",
+                center[0], center[1], center[2], center[3]);
+        reportf("Offscreen outside pixel RGBA=(%u,%u,%u,%u), expected (0,0,0,255).\n",
+                outside[0], outside[1], outside[2], outside[3]);
+        int center_ok = abs((int)center[0] - 26) <= 3
+                && abs((int)center[1] - 204) <= 3
+                && abs((int)center[2] - 51) <= 3
+                && center[3] >= 252;
+        int outside_ok = outside[0] <= 2 && outside[1] <= 2
+                && outside[2] <= 2 && outside[3] >= 252;
+        if (!center_ok || !outside_ok) {
+            reportf("FAIL: offscreen triangle pixel readback mismatch.\n");
+            goto cleanup;
+        }
+        reportf("PASS: offscreen triangle rendered; center and background pixels matched.\n");
+    }
+
 cleanup:
     free(device_extensions);
     if (device != VK_NULL_HANDLE) {
+        if (readback_mapped != NULL && readback_memory != VK_NULL_HANDLE) {
+            PFN_vkUnmapMemory unmap_fn = (PFN_vkUnmapMemory)gdpa(device, "vkUnmapMemory");
+            if (unmap_fn != NULL) unmap_fn(device, readback_memory);
+        }
+        if (offscreen_framebuffer != VK_NULL_HANDLE) {
+            PFN_vkDestroyFramebuffer destroy_fn = (PFN_vkDestroyFramebuffer)gdpa(device, "vkDestroyFramebuffer");
+            if (destroy_fn != NULL) destroy_fn(device, offscreen_framebuffer, NULL);
+        }
+        if (offscreen_render_pass != VK_NULL_HANDLE) {
+            PFN_vkDestroyRenderPass destroy_fn = (PFN_vkDestroyRenderPass)gdpa(device, "vkDestroyRenderPass");
+            if (destroy_fn != NULL) destroy_fn(device, offscreen_render_pass, NULL);
+        }
+        if (offscreen_image_view != VK_NULL_HANDLE) {
+            PFN_vkDestroyImageView destroy_fn = (PFN_vkDestroyImageView)gdpa(device, "vkDestroyImageView");
+            if (destroy_fn != NULL) destroy_fn(device, offscreen_image_view, NULL);
+        }
+        if (graphics_pipeline != VK_NULL_HANDLE) {
+            PFN_vkDestroyPipeline destroy_fn = (PFN_vkDestroyPipeline)gdpa(device, "vkDestroyPipeline");
+            if (destroy_fn != NULL) destroy_fn(device, graphics_pipeline, NULL);
+        }
+        if (offscreen_vertex_shader != VK_NULL_HANDLE) {
+            PFN_vkDestroyShaderModule destroy_fn = (PFN_vkDestroyShaderModule)gdpa(device, "vkDestroyShaderModule");
+            if (destroy_fn != NULL) destroy_fn(device, offscreen_vertex_shader, NULL);
+        }
+        if (offscreen_fragment_shader != VK_NULL_HANDLE) {
+            PFN_vkDestroyShaderModule destroy_fn = (PFN_vkDestroyShaderModule)gdpa(device, "vkDestroyShaderModule");
+            if (destroy_fn != NULL) destroy_fn(device, offscreen_fragment_shader, NULL);
+        }
+        if (graphics_pipeline_layout != VK_NULL_HANDLE) {
+            PFN_vkDestroyPipelineLayout destroy_fn = (PFN_vkDestroyPipelineLayout)gdpa(device, "vkDestroyPipelineLayout");
+            if (destroy_fn != NULL) destroy_fn(device, graphics_pipeline_layout, NULL);
+        }
+        if (readback_buffer != VK_NULL_HANDLE) {
+            PFN_vkDestroyBuffer destroy_fn = (PFN_vkDestroyBuffer)gdpa(device, "vkDestroyBuffer");
+            if (destroy_fn != NULL) destroy_fn(device, readback_buffer, NULL);
+        }
+        if (offscreen_image != VK_NULL_HANDLE) {
+            PFN_vkDestroyImage destroy_fn = (PFN_vkDestroyImage)gdpa(device, "vkDestroyImage");
+            if (destroy_fn != NULL) destroy_fn(device, offscreen_image, NULL);
+        }
+        if (readback_memory != VK_NULL_HANDLE) {
+            PFN_vkFreeMemory free_fn = (PFN_vkFreeMemory)gdpa(device, "vkFreeMemory");
+            if (free_fn != NULL) free_fn(device, readback_memory, NULL);
+        }
+        if (offscreen_image_memory != VK_NULL_HANDLE) {
+            PFN_vkFreeMemory free_fn = (PFN_vkFreeMemory)gdpa(device, "vkFreeMemory");
+            if (free_fn != NULL) free_fn(device, offscreen_image_memory, NULL);
+        }
         if (mapped != NULL) {
             PFN_vkUnmapMemory unmap_fn = (PFN_vkUnmapMemory)gdpa(device, "vkUnmapMemory");
             if (unmap_fn != NULL && memory != VK_NULL_HANDLE) unmap_fn(device, memory);
