@@ -26,13 +26,13 @@ Import a pinned ARM64 Android/Bionic libvulkan_panfrost.so or a release ZIP cont
 
 ## Gate 3 — Vulkan compute and memory test
 
-The built-in deterministic compute test creates a Vulkan device and compute queue, allocates/maps a host-visible storage buffer, builds a SPIR-V compute pipeline and dispatches a 1x1x1 workgroup ten times. It waits for fences and reads the buffer back.
+The built-in deterministic compute test creates a Vulkan device and compute queue, allocates/maps a host-visible storage buffer, builds a SPIR-V compute pipeline and dispatches a 1x1x1 workgroup 300 times, resetting and waiting on a fence for each submission. It waits for fences and reads the buffer back.
 
-**Pass criteria:** all submissions and waits succeed and the returned value is exactly 0x12345678. A Vulkan version string is not a pass.
+**Pass criteria:** all 300 submissions and fence waits succeed and the returned value is exactly 0x12345678. A Vulkan version string is not a pass.
 
 ## Gate 4 — Offscreen graphics pixel test
 
-The built-in graphics test creates a 32x32 RGBA8 image, render pass, framebuffer and vertex/fragment pipeline. It draws a green triangle, copies the image to host-visible memory and checks a center pixel and a background pixel against known expected colors.
+The built-in graphics test creates a 32x32 RGBA8 image, render pass, framebuffer and vertex/fragment pipeline. It draws a green triangle 100 times using sequential submissions of the completed command buffer, copies the final image to host-visible memory and checks a center pixel and a background pixel against known expected colors.
 
 **Pass criteria:** center and outside pixels match within the defined tolerance. This confirms graphics pipeline execution without a window, game or emulator.
 
@@ -44,9 +44,9 @@ Add VK_KHR_android_surface / VK_KHR_swapchain creation against the app's own Sur
 
 ## Gate 6 — Stability and performance
 
-Add bounded 10/100/300 dispatch/render iterations, second initialization, memory tracking and GPU/CPU timing. Record thermal/frequency information when available. Long thermal soak tests remain opt-in.
+Run 300 compute dispatches and 100 offscreen draws per cycle, then recreate the Vulkan instance/device and repeat the full test. Record process PSS/native-heap deltas and CPU+GPU wall timings. Record thermal/frequency information when available. Long thermal soak tests remain opt-in.
 
-**Pass criteria:** no hang, GPU reset, progressive memory leak or app crash across repeated short runs.
+**Pass criteria:** no hang, GPU reset or app crash across both complete initialization/cleanup cycles; memory deltas are recorded for trend analysis and do not use a single-sample pass threshold.
 
 ## Gate 7 — Game runtime integration
 
