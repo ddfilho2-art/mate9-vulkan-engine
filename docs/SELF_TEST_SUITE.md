@@ -31,7 +31,7 @@ The report records the APK UID, imported driver SHA-256, raw Vulkan/Kbase respon
 | D1 | Create vertex/fragment graphics pipeline and draw triangle | Three-vertex draw submitted to graphics-capable queue |
 | D2 | Copy offscreen image to host-visible buffer and inspect pixels | Center approx RGBA(26,204,51,255), outside RGBA(0,0,0,255) |
 
-The Kbase identity query follows the Arm Kbase JM UAPI sequence: version negotiation, context flags and GPU property retrieval. It does not submit a job or modify node permissions. The property response is parsed as the documented key/size/value stream. The result is still treated as a probe, not as proof that the PanVK driver accepts that exact kernel ABI.
+The Kbase identity query follows the Arm Kbase JM UAPI sequence: version negotiation (userspace version 0.0 requests the kernel's implementation value), context flags, a zero-size GPU-property length query, then allocation and retrieval of the serialized property blob. It does not submit a job or modify node permissions. The property response is parsed as the documented key/size/value stream. The result is still treated as a probe, not as proof that the PanVK driver accepts that exact kernel ABI.
 
 The compute shader writes one 32-bit constant into a Vulkan storage buffer. The app waits for GPU fences, invalidates non-coherent host memory when needed and compares the exact CPU readback. This exercises the shader compiler, descriptor binding, pipeline creation, command recording, Kbase queue submission, memory visibility and synchronization.
 
