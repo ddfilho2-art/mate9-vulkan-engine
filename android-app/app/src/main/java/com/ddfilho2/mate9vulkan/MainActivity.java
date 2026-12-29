@@ -404,12 +404,12 @@ public final class MainActivity extends Activity {
                 tests.append("BLOCKED: teste de abertura Kbase não executado.\n");
             }
 
-            tests.append("\\nCONSULTA OFICIAL KBASE JM / IDENTIFICAÇÃO DE GPU\\n");
+            tests.append("\nCONSULTA OFICIAL KBASE JM / IDENTIFICAÇÃO DE GPU\n");
             try {
                 tests.append(nativeProbeKbase());
             } catch (Throwable error) {
                 tests.append("FAIL: consulta Kbase nativa: ")
-                        .append(describe(error)).append('\\n');
+                        .append(describe(error)).append('\n');
             }
 
             File driver = getImportedDriverFile();
