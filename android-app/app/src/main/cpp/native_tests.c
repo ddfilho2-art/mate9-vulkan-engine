@@ -175,14 +175,14 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
     reportf("PASS: opened /dev/mali0 as the APK UID.\n");
 
     int status = -1;
-    struct mate9_kbase_version_check version = { .major = 11, .minor = 39 };
+    struct mate9_kbase_version_check version = { .major = 0, .minor = 0 };
     if (ioctl(fd, MATE9_KBASE_VERSION_CHECK_JM, &version) < 0) {
         reportf("FAIL: Kbase JM VERSION_CHECK ioctl failed: errno=%d (%s)\n",
                 errno, strerror(errno));
         reportf("No CSF fallback is attempted: the target Mali-G71 is expected to use JM.\n");
         goto kbase_probe_done;
     }
-    reportf("PASS: JM VERSION_CHECK; negotiated Kbase JM UAPI=%u.%u (userspace compatibility ceiling 11.39).\n",
+    reportf("PASS: JM VERSION_CHECK; negotiated Kbase JM UAPI=%u.%u (userspace requested version 0.0).\n",
             version.major, version.minor);
 
     struct mate9_kbase_set_flags flags = {
@@ -195,28 +195,47 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
     }
     reportf("PASS: Kbase context flags initialized (system hardware-counter submission disabled).\n");
 
-    uint8_t *properties = (uint8_t *)calloc(1, MATE9_KBASE_KNOWN_PROPS_SIZE);
+    /* Arm UAPI: first ask for the serialized property blob length. */
+    struct mate9_kbase_get_gpuprops size_request = {
+        .buffer_ptr = 0,
+        .size = 0,
+        .flags = 0
+    };
+    int required_bytes = ioctl(fd, MATE9_KBASE_GET_GPUPROPS, &size_request);
+    if (required_bytes < 0) {
+        reportf("FAIL: Kbase GET_GPUPROPS size query failed: errno=%d (%s)\n",
+                errno, strerror(errno));
+        goto kbase_probe_done;
+    }
+    if (required_bytes <= 0 || required_bytes > 65536) {
+        reportf("FAIL: Kbase GET_GPUPROPS returned invalid required size %d (accepted range 1..65536).\n",
+                required_bytes);
+        goto kbase_probe_done;
+    }
+    reportf("PASS: GET_GPUPROPS reports a %d-byte property blob.\n", required_bytes);
+
+    uint8_t *properties = (uint8_t *)calloc(1, (size_t)required_bytes);
     if (properties == NULL) {
-        reportf("FAIL: could not allocate GPU property buffer.\n");
+        reportf("FAIL: could not allocate %d-byte GPU property buffer.\n", required_bytes);
         goto kbase_probe_done;
     }
     struct mate9_kbase_get_gpuprops request = {
         .buffer_ptr = (uint64_t)(uintptr_t)properties,
-        .size = MATE9_KBASE_KNOWN_PROPS_SIZE,
+        .size = (uint32_t)required_bytes,
         .flags = 0
     };
     int property_result = ioctl(fd, MATE9_KBASE_GET_GPUPROPS, &request);
     if (property_result < 0) {
-        reportf("FAIL: Kbase GET_GPUPROPS failed: errno=%d (%s)\n",
+        reportf("FAIL: Kbase GET_GPUPROPS data query failed: errno=%d (%s)\n",
                 errno, strerror(errno));
         free(properties);
         goto kbase_probe_done;
     }
     size_t property_bytes = property_result > 0
-            && property_result <= (int)MATE9_KBASE_KNOWN_PROPS_SIZE
-            ? (size_t)property_result : (size_t)MATE9_KBASE_KNOWN_PROPS_SIZE;
-    reportf("PASS: GET_GPUPROPS query returned %d (parsing up to %zu bytes).\n",
-            property_result, property_bytes);
+            && property_result <= required_bytes
+            ? (size_t)property_result : (size_t)required_bytes;
+    reportf("PASS: GET_GPUPROPS data query completed (%zu bytes parsed).\n",
+            property_bytes);
 
     struct {
         uint32_t key;
