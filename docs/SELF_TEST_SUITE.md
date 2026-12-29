@@ -14,7 +14,7 @@ The report records the APK UID, imported driver SHA-256, raw Vulkan/Kbase respon
 |---|---|---|
 | A0 | Confirm Android API and arm64-v8a ABI | API >= 28 and ARM64 |
 | A1 | Open /dev/mali0 as the APK UID | O_RDONLY and O_RDWR open/close; errno when denied |
-| A2 | Kbase JM VERSION_CHECK | Negotiated JM UAPI version; uses a compatibility ceiling of 11.39 |
+| A2 | Kbase JM VERSION_CHECK | Negotiated JM UAPI version; requests version 0.0 to query the kernel implementation |
 | A3 | Kbase SET_FLAGS + GET_GPUPROPS | Documented query handshake; raw product ID, version status, major/minor GPU revision |
 | A4 | Import driver file or release ZIP | ELF64, little-endian AArch64, size and SHA-256; stored in private app storage |
 | B0 | dlopen the imported ICD | Android linker accepts the library in the APK process |
