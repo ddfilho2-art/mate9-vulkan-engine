@@ -300,6 +300,39 @@ path.write_text(source, encoding="utf-8")
 print("Patched Kbase JM atom probe: 48-byte legacy v2 is tested before 64/72-byte layouts.")
 PY
 
+# On older Kbase, MEM_EXEC_INIT may be unsupported. MEM_ALLOC can then return
+# a SAME_VA cookie for a GPU_EX request; map that cookie and use its mmap VA.
+python3 - "$PANVK_DIR/src/panfrost/lib/kmod/kbase_kmod.c" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+old = """   bo->exec = exec;
+   bo->anchor = NULL;
+
+   if (exec) {"""
+new = """   bo->anchor = NULL;
+   bo->exec = exec && !(req.out.flags & BASE_MEM_SAME_VA);
+
+   if (bo->exec) {"""
+if source.count(old) != 1:
+    raise SystemExit("Could not locate the unique executable BO allocation branch.")
+source = source.replace(old, new, 1)
+
+old = """   } else {
+      /* req.out.gpu_va is a cookie. Spend it on the anchor, and the address that comes back is"""
+new = """   } else {
+      if (exec && !bo->exec)
+         mesa_logi("kbase: executable BO uses SAME_VA fallback; mapping allocation cookie");
+      /* req.out.gpu_va is a cookie. Spend it on the anchor, and the address that comes back is"""
+if source.count(old) != 1:
+    raise SystemExit("Could not locate the unique SAME_VA anchor branch.")
+source = source.replace(old, new, 1)
+path.write_text(source, encoding="utf-8")
+print("Patched Kbase executable BO handling: SAME_VA cookies are mapped and released by munmap.")
+PY
+
 export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
