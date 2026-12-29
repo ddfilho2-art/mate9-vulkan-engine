@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Process;
 import android.graphics.PixelFormat;
 import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
@@ -52,6 +53,11 @@ public final class MainActivity extends Activity {
     }
     private TextView reportView;
     private SurfaceView surfacePreview;
+    private volatile boolean surfaceAvailable;
+    private volatile int surfaceWidth;
+    private volatile int surfaceHeight;
+    // nativeRunPanvkTests uses a shared native report buffer; calls must be serialized.
+    private boolean nativeTestsRunning;
     private String report = "";
 
     @Override
@@ -81,7 +87,38 @@ public final class MainActivity extends Activity {
         root.addView(surfaceLabel);
 
         surfacePreview = new SurfaceView(this);
+        surfacePreview.setKeepScreenOn(true);
         surfacePreview.getHolder().setFormat(PixelFormat.RGBA_8888);
+        surfacePreview.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                Surface surface = holder.getSurface();
+                surfaceAvailable = surface != null && surface.isValid();
+                surfaceWidth = surfacePreview.getWidth();
+                surfaceHeight = surfacePreview.getHeight();
+                appendReport("\nSurface lifecycle: created; valid=" + surfaceAvailable
+                        + "; view=" + surfaceWidth + "x" + surfaceHeight + "\n");
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                Surface surface = holder.getSurface();
+                surfaceAvailable = surface != null && surface.isValid();
+                surfaceWidth = width;
+                surfaceHeight = height;
+                appendReport("Surface lifecycle: changed; format=" + format
+                        + "; size=" + width + "x" + height
+                        + "; valid=" + surfaceAvailable + "\n");
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                surfaceAvailable = false;
+                surfaceWidth = 0;
+                surfaceHeight = 0;
+                appendReport("Surface lifecycle: destroyed.\n");
+            }
+        });
         root.addView(surfacePreview, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(148)));
 
@@ -379,6 +416,11 @@ public final class MainActivity extends Activity {
     }
 
     private void runSelfTests() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "Já existe um teste PanVK em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        nativeTestsRunning = true;
         Toast.makeText(this, "Executando testes do motor, sem jogos ou emuladores.",
                 Toast.LENGTH_SHORT).show();
 
@@ -494,6 +536,7 @@ public final class MainActivity extends Activity {
 
             runOnUiThread(() -> {
                 appendReport(tests.toString());
+                nativeTestsRunning = false;
                 Toast.makeText(this, "Bateria de testes concluída. Salve o TXT.",
                         Toast.LENGTH_LONG).show();
             });
@@ -501,6 +544,10 @@ public final class MainActivity extends Activity {
     }
 
     private void runSurfacePresentationTest() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "Já existe um teste PanVK em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
         File driver = getImportedDriverFile();
         if (!driver.isFile()) {
             Toast.makeText(this, "Importe o driver PanVK antes do teste.", Toast.LENGTH_LONG).show();
@@ -512,7 +559,7 @@ public final class MainActivity extends Activity {
         }
 
         Surface current = surfacePreview.getHolder().getSurface();
-        if (current == null || !current.isValid()) {
+        if (!surfaceAvailable || current == null || !current.isValid()) {
             Toast.makeText(this, "A superfície Android ainda não está pronta. Mantenha o aplicativo em primeiro plano e tente novamente.", Toast.LENGTH_LONG).show();
             return;
         }
@@ -520,6 +567,7 @@ public final class MainActivity extends Activity {
         // Keep a strong Java reference for the worker. JNI obtains its own ANativeWindow
         // reference with ANativeWindow_fromSurface and releases it after posting the frames.
         final Surface surface = current;
+        nativeTestsRunning = true;
 
         Toast.makeText(this, "Executando PanVK e apresentando 300 buffers na Surface Android.",
                 Toast.LENGTH_LONG).show();
@@ -528,6 +576,9 @@ public final class MainActivity extends Activity {
             String result;
             try {
                 result = nativeRunPanvkTests(driver.getAbsolutePath(), surface, 300);
+                result += "\nJava Surface valid after native test: " + surface.isValid() + "\n";
+                result += "SurfaceView lifecycle after test: available=" + surfaceAvailable
+                        + "; size=" + surfaceWidth + "x" + surfaceHeight + "\n";
             } catch (Throwable error) {
                 result = "FAIL: teste de apresentação JNI: " + describe(error) + "\n";
             }
@@ -538,6 +589,7 @@ public final class MainActivity extends Activity {
                 appendReport("PANVK ANDROID SURFACE PRESENTATION PROBE\n");
                 appendReport("============================================================\n");
                 appendReport(finalResult);
+                nativeTestsRunning = false;
                 Toast.makeText(this, "Teste da Surface concluído. Salve o relatório TXT.",
                         Toast.LENGTH_LONG).show();
             });
