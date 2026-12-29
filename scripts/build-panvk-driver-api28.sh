@@ -139,6 +139,167 @@ sync_path.write_text(sync, encoding="utf-8")
 print("Patched android-stub: hardware/sync fallbacks are static and fail closed.")
 PY
 
+# The target reports Kbase JM UAPI 11.10. Its base_jd_atom_v2 predates the
+# sequence-number atom (introduced in UAPI 11.22), so it can use the 48-byte
+# v2 layout. Upstream only probed 64-byte and Huawei 72-byte layouts. Add a
+# dependency-only 48-byte probe first; it does not dispatch a hardware job.
+python3 - "$PANVK_DIR/src/panfrost/lib/kmod/kbase_kmod.c" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+
+old_enum = """enum kbase_atom_layout {
+   KBASE_ATOM_SEQ_NR_FIRST = 0,
+   KBASE_ATOM_V2_FRAME_NR,
+   KBASE_ATOM_SEQ_NR_72,
+};
+#define KBASE_ATOM_STRIDE     64
+#define KBASE_ATOM_STRIDE_MAX 72
+
+static unsigned
+kbase_atom_stride(enum kbase_atom_layout layout)
+{
+   return layout == KBASE_ATOM_SEQ_NR_72 ? 72 : KBASE_ATOM_STRIDE;
+}
+"""
+new_enum = """enum kbase_atom_layout {
+   KBASE_ATOM_V2_LEGACY_48 = 0,
+   KBASE_ATOM_SEQ_NR_FIRST,
+   KBASE_ATOM_V2_FRAME_NR,
+   KBASE_ATOM_SEQ_NR_72,
+};
+#define KBASE_ATOM_STRIDE     64
+#define KBASE_ATOM_STRIDE_MAX 72
+
+static unsigned
+kbase_atom_stride(enum kbase_atom_layout layout)
+{
+   if (layout == KBASE_ATOM_V2_LEGACY_48)
+      return 48;
+   return layout == KBASE_ATOM_SEQ_NR_72 ? 72 : KBASE_ATOM_STRIDE;
+}
+"""
+if old_enum not in source:
+    raise SystemExit("Could not locate expected kbase_atom_layout enum; refusing to patch.")
+
+source = source.replace(old_enum, new_enum, 1)
+
+old_pack = """      /* seq_nr stays 0: the kernel only uses it for its own tracing. */
+      uint8_t *dst = out + (size_t)i * stride;
+      memcpy(layout == KBASE_ATOM_V2_FRAME_NR ? dst : dst + 8, &in[i], sizeof(in[i]));
+"""
+new_pack = """      /* The legacy 48-byte v2 and the 64-byte frame_nr layout have no seq_nr prefix. */
+      uint8_t *dst = out + (size_t)i * stride;
+      const bool has_seq_nr = layout == KBASE_ATOM_SEQ_NR_FIRST ||
+                              layout == KBASE_ATOM_SEQ_NR_72;
+      memcpy(has_seq_nr ? dst + 8 : dst, &in[i], sizeof(in[i]));
+"""
+if old_pack not in source:
+    raise SystemExit("Could not locate expected kbase_pack_atoms body; refusing to patch.")
+source = source.replace(old_pack, new_pack, 1)
+
+start_marker = "static enum kbase_atom_layout\\nkbase_probe_atom_layout(int fd)\\n{"
+end_marker = "\\nstatic int\\nkbase_probe_atom_layout_fd"
+start = source.find(start_marker)
+end = source.find(end_marker, start + len(start_marker))
+if start < 0 or end < 0:
+    raise SystemExit("Could not locate complete kbase atom-layout probe; refusing to patch.")
+
+new_probe = r"""static bool
+kbase_probe_try_layout(int fd, enum kbase_atom_layout layout, bool seq_prefix,
+                       bool detect_v2_shift, uint64_t tag,
+                       enum kbase_atom_layout *detected)
+{
+   struct kbase_jd_atom a = {
+      .udata = {tag, 0},
+      .atom_number = 1,
+      /* core_req 0: BASE_JD_REQ_DEP, an atom that only orders others. */
+   };
+   uint8_t packed[KBASE_ATOM_STRIDE_MAX] = {0};
+   kbase_pack_atoms(layout, &a, 1, packed);
+   struct kbase_ioctl_job_submit req = {
+      .addr = (uintptr_t)packed,
+      .nr_atoms = 1,
+      .stride = kbase_atom_stride(layout),
+   };
+
+   if (pan_kmod_ioctl(fd, KBASE_IOCTL_JOB_SUBMIT, &req)) {
+      mesa_logi("kbase: atom layout probe %u-byte ioctl rejected (err=%d)",
+                req.stride, errno);
+      return false;
+   }
+
+   for (unsigned tries = 0; tries < 20; tries++) {
+      struct pollfd pfd = {.fd = fd, .events = POLLIN};
+      const int ready = poll(&pfd, 1, 50);
+      if (ready < 0 && (errno == EINTR || errno == EAGAIN))
+         continue;
+      if (ready <= 0)
+         continue;
+
+      struct kbase_jd_event ev[4];
+      const ssize_t n = read(fd, ev, sizeof(ev));
+      if (n < 0 && (errno == EINTR || errno == EAGAIN))
+         continue;
+      if (n <= 0 || n % (ssize_t)sizeof(ev[0])) {
+         mesa_logw("kbase: atom-layout probe read returned %zd bytes", n);
+         continue;
+      }
+
+      for (ssize_t i = 0; i < n / (ssize_t)sizeof(ev[0]); i++) {
+         if (ev[i].udata[0] == tag) {
+            *detected = layout;
+            mesa_logi("kbase: selected atom layout %u-byte %s (event=%u)",
+                      req.stride, seq_prefix ? "seq_nr-first" : "legacy-v2",
+                      ev[i].event_code);
+            return true;
+         }
+         if (detect_v2_shift && ev[i].udata[1] == tag) {
+            *detected = KBASE_ATOM_V2_FRAME_NR;
+            mesa_logi("kbase: selected atom layout 64-byte v2-frame_nr (event=%u)",
+                      ev[i].event_code);
+            return true;
+         }
+      }
+   }
+
+   mesa_logw("kbase: %u-byte atom layout probe was accepted but no matching event arrived",
+             req.stride);
+   return false;
+}
+
+/* Probe dependency-only atoms, which do not start a hardware job. UAPI 11.10
+ * predates the v3 sequence-number atom (added in 11.22), so test its 48-byte
+ * base_jd_atom_v2 first. Newer 64/72-byte variants remain supported. */
+static enum kbase_atom_layout
+kbase_probe_atom_layout(int fd)
+{
+   enum kbase_atom_layout detected = KBASE_ATOM_V2_LEGACY_48;
+
+   if (kbase_probe_try_layout(fd, KBASE_ATOM_V2_LEGACY_48, false, false,
+                              KBASE_ATOM_PROBE_TAG + 1, &detected))
+      return detected;
+
+   if (kbase_probe_try_layout(fd, KBASE_ATOM_SEQ_NR_FIRST, true, true,
+                              KBASE_ATOM_PROBE_TAG + 2, &detected))
+      return detected;
+
+   if (kbase_probe_try_layout(fd, KBASE_ATOM_SEQ_NR_72, true, false,
+                              KBASE_ATOM_PROBE_TAG + 3, &detected))
+      return detected;
+
+   mesa_logw("kbase: no atom layout probe completed; falling back to legacy 48-byte v2 for "
+             "older JM UAPI compatibility");
+   return KBASE_ATOM_V2_LEGACY_48;
+}
+"""
+source = source[:start] + new_probe + source[end:]
+path.write_text(source, encoding="utf-8")
+print("Patched Kbase JM atom probe: 48-byte legacy v2 is tested before 64/72-byte layouts.")
+PY
+
 export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
