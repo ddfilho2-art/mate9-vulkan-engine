@@ -44,18 +44,20 @@ Nenhum desses projetos será copiado integralmente sem análise de licença, dep
 
 ## Primeira atividade no aparelho
 
-**O caminho principal é instalar o APK, sem ADB:**
+**O caminho principal é instalar o APK, sem ADB e sem terminal:**
 
-1. Na aba Actions deste repositório, abra a execução mais recente de `Build Mate 9 diagnostic APK`.
+1. Na aba Actions deste repositório, abra a execução mais recente e bem-sucedida de `Build Mate 9 diagnostic APK`.
 2. Baixe o artefato `mate9-vulkan-diagnostics-apk` e extraia `app-debug.apk`.
-3. Transfira o APK ao Mate 9 e abra-o pelo gerenciador de arquivos ou navegador.
+3. Transfira o APK ao Mate 9, abra-o no gerenciador de arquivos ou baixe-o diretamente no telefone.
 4. Autorize a instalação dessa fonte quando o Android solicitar.
-5. Abra `Mate 9 Vulkan Diagnostics`, revise os dados e toque em `Testar abertura do Kbase`.
-6. Toque em `Salvar relatório TXT` e escolha Downloads ou Documentos. Anexe o arquivo nesta conversa.
+5. Abra `Mate 9 Vulkan Diagnostics` e toque em `Executar bateria de testes`.
+6. O relatório deverá incluir acesso ao Kbase pelo UID do APK, negociação JM e propriedades brutas da GPU. Salve o TXT em Downloads e anexe-o nesta conversa.
 
-O APK usa minSdk/targetSdk 28, não pede permissões especiais e não precisa de ADB para instalar ou executar. O teste do Kbase abre e fecha `/dev/mali0`, sem leitura, escrita, ioctl ou alteração de permissões.
+O APK usa minSdk/targetSdk 28, não pede permissões especiais e não precisa de ADB, Termux ou outro aplicativo de terminal. A consulta Kbase utiliza apenas os ioctls documentados de negociação e propriedades; não submete jobs à GPU.
 
-O script PowerShell em `scripts/collect-mate9-diagnostics.ps1` é uma alternativa complementar para quem tiver ADB configurado. Ele coleta informações adicionais como usuário `shell`, mas não substitui o teste feito pelo UID do próprio aplicativo.
+Quando tivermos um driver PanVK Android/Bionic validado para importação, o botão `Importar driver PanVK (.so ou ZIP)` permitirá carregá-lo no teste isolado. A bancada então executará compute e renderização offscreen, sem jogos ou emuladores.
+
+O script PowerShell em `scripts/collect-mate9-diagnostics.ps1` permanece como alternativa complementar via ADB, mas não é obrigatório.
 
 ## Estrutura
 
@@ -76,7 +78,7 @@ O script PowerShell em `scripts/collect-mate9-diagnostics.ps1` é uma alternativ
 
 ## Testes independentes do motor
 
-O APK inclui uma bancada de testes nativa: importa uma biblioteca PanVK específica, carrega o ICD diretamente no processo do app, cria instância/dispositivo/queue, aloca memória e executa um shader SPIR-V de computação com leitura de retorno exata (`0x12345678`). A próxima fase acrescenta renderização offscreen com comparação de pixels e apresentação em Surface/Swapchain. Nenhum jogo ou emulador é necessário. Ver [docs/SELF_TEST_SUITE.md](docs/SELF_TEST_SUITE.md).
+A bancada nativa inclui consulta da UAPI JM e propriedades do Kbase pelo UID do APK, importação com validação ELF64/AArch64 e SHA-256, carregamento direto do PanVK ICD, enumeração Vulkan, memória, compute SPIR-V com leitura exata (`0x12345678`) e renderização de triângulo offscreen 32×32 com comparação de pixels. A próxima fase é Android Surface/Swapchain, resize/recreate e estabilidade repetida. Nenhum jogo ou emulador é necessário para as provas do driver. Ver [docs/SELF_TEST_SUITE.md](docs/SELF_TEST_SUITE.md).
 
 ## Estado atual
 
