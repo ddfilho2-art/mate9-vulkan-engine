@@ -127,13 +127,30 @@ static int present_panvk_pixels_to_surface(JNIEnv *env, jobject surface,
         return 0;
     }
 
-    int32_t geometry_result = ANativeWindow_setBuffersGeometry(
-            window, 0, 0, WINDOW_FORMAT_RGBA_8888);
-    if (geometry_result != 0) {
-        reportf("FAIL: ANativeWindow_setBuffersGeometry(RGBA_8888) returned %d.\n",
-                geometry_result);
-        ANativeWindow_release(window);
-        return 0;
+    /*
+     * SurfaceView.setFormat(RGBA_8888) already configured this BufferQueue.
+     * Avoid reconfiguring geometry on every probe invocation: some vendor
+     * BufferQueue implementations invalidate the producer after a repeated
+     * geometry negotiation even when the requested format is unchanged.
+     */
+    if (original_format != WINDOW_FORMAT_RGBA_8888) {
+        int32_t geometry_result = ANativeWindow_setBuffersGeometry(
+                window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+        if (geometry_result != 0) {
+            reportf("FAIL: ANativeWindow_setBuffersGeometry(RGBA_8888) returned %d.\n",
+                    geometry_result);
+            ANativeWindow_release(window);
+            return 0;
+        }
+        int32_t configured_format = ANativeWindow_getFormat(window);
+        reportf("Surface format after geometry request: %d.\n", configured_format);
+        if (configured_format != WINDOW_FORMAT_RGBA_8888) {
+            reportf("FAIL: Surface did not accept RGBA_8888 format.\n");
+            ANativeWindow_release(window);
+            return 0;
+        }
+    } else {
+        reportf("Surface already RGBA_8888; leaving BufferQueue geometry unchanged.\n");
     }
 
     struct timespec start, end;
@@ -146,6 +163,9 @@ static int present_panvk_pixels_to_surface(JNIEnv *env, jobject surface,
         if (lock_result != 0) {
             reportf("FAIL: ANativeWindow_lock on frame %d returned %d.\n",
                     frame + 1, lock_result);
+            reportf("Surface state at lock failure: %dx%d format=%d.\n",
+                    ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
+                    ANativeWindow_getFormat(window));
             break;
         }
 
@@ -181,9 +201,20 @@ static int present_panvk_pixels_to_surface(JNIEnv *env, jobject surface,
         if (post_result != 0) {
             reportf("FAIL: ANativeWindow_unlockAndPost on frame %d returned %d.\n",
                     frame + 1, post_result);
+            reportf("Surface state at post failure: %dx%d format=%d; locked buffer=%dx%d stride=%d format=%d.\n",
+                    ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
+                    ANativeWindow_getFormat(window), buffer.width, buffer.height,
+                    buffer.stride, buffer.format);
+            reportf("Surface progress at failure: %d/%d buffers already posted.\n",
+                    completed, requested_frames);
             break;
         }
         completed++;
+        if ((completed % 30) == 0) {
+            reportf("Surface progress: %d/%d; window=%dx%d format=%d.\n",
+                    completed, requested_frames, ANativeWindow_getWidth(window),
+                    ANativeWindow_getHeight(window), ANativeWindow_getFormat(window));
+        }
     }
     clock_gettime(CLOCK_MONOTONIC, &end);
 
