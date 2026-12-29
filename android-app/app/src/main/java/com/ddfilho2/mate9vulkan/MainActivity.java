@@ -428,7 +428,10 @@ public final class MainActivity extends Activity {
                             firstCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
                             && firstCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
                             && firstCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
-                            && firstCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.");
+                            && firstCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
+                            && !firstCycle.contains("MESA: error:")
+                            && !firstCycle.contains("VK_ERROR_DEVICE_LOST")
+                            && !firstCycle.contains("MEM_FREE(");
 
                     if (firstCyclePass) {
                         String secondCycle = nativeRunPanvkTests(driver.getAbsolutePath());
@@ -438,7 +441,10 @@ public final class MainActivity extends Activity {
                                 secondCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
                                 && secondCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
                                 && secondCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
-                                && secondCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.");
+                                && secondCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
+                                && !secondCycle.contains("MESA: error:")
+                                && !secondCycle.contains("VK_ERROR_DEVICE_LOST")
+                                && !secondCycle.contains("MEM_FREE(");
                         tests.append(secondCyclePass ? "PASS" : "FAIL")
                                 .append(": second PanVK initialization, compute, graphics and cleanup cycle.\n");
                     } else {
