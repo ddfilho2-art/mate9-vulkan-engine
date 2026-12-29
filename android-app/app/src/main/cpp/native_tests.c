@@ -931,7 +931,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     struct timespec dispatch_start;
     struct timespec dispatch_end;
     clock_gettime(CLOCK_MONOTONIC, &dispatch_start);
-    const uint32_t dispatch_repetitions = 10;
+    const uint32_t dispatch_repetitions = 300;
     for (uint32_t iteration = 0; iteration < dispatch_repetitions; iteration++) {
         if (iteration > 0) {
             result = reset_fences(device, 1, &fence);
@@ -1392,18 +1392,39 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
             .commandBufferCount = 1,
             .pCommandBuffers = &command_buffer
         };
-        result = queue_submit(queue, 1, &graphics_submit, fence);
-        if (result != VK_SUCCESS) {
-            reportf("FAIL: offscreen graphics QueueSubmit returned %s (%d).\n",
-                    vk_result_name(result), result);
-            goto cleanup;
+        const uint32_t graphics_repetitions = 100;
+        struct timespec graphics_start;
+        struct timespec graphics_end;
+        clock_gettime(CLOCK_MONOTONIC, &graphics_start);
+        for (uint32_t iteration = 0; iteration < graphics_repetitions; iteration++) {
+            if (iteration > 0) {
+                result = reset_fences(device, 1, &fence);
+                if (result != VK_SUCCESS) {
+                    reportf("FAIL: reset offscreen fence on iteration %u returned %s (%d).\n",
+                            iteration + 1, vk_result_name(result), result);
+                    goto cleanup;
+                }
+            }
+            result = queue_submit(queue, 1, &graphics_submit, fence);
+            if (result != VK_SUCCESS) {
+                reportf("FAIL: offscreen graphics QueueSubmit on iteration %u returned %s (%d).\n",
+                        iteration + 1, vk_result_name(result), result);
+                goto cleanup;
+            }
+            result = wait_for_fences(device, 1, &fence, VK_TRUE, 10000000000ULL);
+            if (result != VK_SUCCESS) {
+                reportf("FAIL: offscreen graphics fence on iteration %u returned %s (%d).\n",
+                        iteration + 1, vk_result_name(result), result);
+                goto cleanup;
+            }
         }
-        result = wait_for_fences(device, 1, &fence, VK_TRUE, 10000000000ULL);
-        if (result != VK_SUCCESS) {
-            reportf("FAIL: offscreen graphics fence returned %s (%d).\n",
-                    vk_result_name(result), result);
-            goto cleanup;
-        }
+        clock_gettime(CLOCK_MONOTONIC, &graphics_end);
+        double graphics_ms = (double)(graphics_end.tv_sec - graphics_start.tv_sec) * 1000.0
+                + (double)(graphics_end.tv_nsec - graphics_start.tv_nsec) / 1000000.0;
+        reportf("PASS: offscreen graphics command submitted and fence signalled %u/%u times.\n",
+                graphics_repetitions, graphics_repetitions);
+        reportf("Offscreen graphics wall time: %.3f ms total, %.3f ms per draw+fence (CPU+GPU).\n",
+                graphics_ms, graphics_ms / (double)graphics_repetitions);
 
         if ((readback_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
             PFN_vkInvalidateMappedMemoryRanges invalidate_readback =
