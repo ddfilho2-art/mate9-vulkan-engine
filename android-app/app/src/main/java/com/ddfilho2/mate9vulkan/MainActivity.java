@@ -283,6 +283,18 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        // The app targets API 28 intentionally. The imported file stays inside private app storage.
+        // Read/execute is required by the dynamic linker; owner write is removed after import.
+        boolean permissionsOk = destination.setReadable(true, true)
+                && destination.setExecutable(true, true)
+                && destination.setWritable(false, false);
+        if (!permissionsOk) {
+            destination.delete();
+            Toast.makeText(this, "Não foi possível preparar as permissões privadas do driver.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
         String hash = sha256(destination);
         String entry = "\n\nPANVK DRIVER IMPORT\nPath: " + destination.getAbsolutePath()
                 + "\nSize: " + destination.length() + " bytes"
