@@ -37,7 +37,7 @@ grep -q 'aarch64-linux-android28-clang' build.sh || die "API 28 compiler substit
 grep -q 'platform-sdk-version=28' build.sh || die "API 28 Meson platform substitution did not apply."
 grep -q "'minApi': 28" android/package.py || die "API 28 package metadata substitution did not apply."
 
-export PATH="/usr/lib/llvm-21/bin:$PATH"
+export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
 echo "Building PanVK source $ACTUAL_COMMIT for Android API 28 / arm64-v8a."
