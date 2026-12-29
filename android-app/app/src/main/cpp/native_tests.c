@@ -98,6 +98,9 @@ struct mate9_kbase_get_gpuprops {
     uint32_t size;
     uint32_t flags;
 };
+_Static_assert(sizeof(struct mate9_kbase_version_check) == 4, "Kbase version-check ABI size");
+_Static_assert(sizeof(struct mate9_kbase_set_flags) == 4, "Kbase set-flags ABI size");
+_Static_assert(sizeof(struct mate9_kbase_get_gpuprops) == 16, "Kbase get-gpuprops ABI size");
 #define MATE9_KBASE_VERSION_CHECK_JM \
     _IOWR(MATE9_KBASE_IOCTL_TYPE, 0, struct mate9_kbase_version_check)
 #define MATE9_KBASE_SET_FLAGS \
@@ -163,14 +166,14 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
     reportf("PASS: opened /dev/mali0 as the APK UID.\n");
 
     int status = -1;
-    struct mate9_kbase_version_check version = { .major = 11, .minor = 0 };
+    struct mate9_kbase_version_check version = { .major = 11, .minor = 39 };
     if (ioctl(fd, MATE9_KBASE_VERSION_CHECK_JM, &version) < 0) {
         reportf("FAIL: Kbase JM VERSION_CHECK ioctl failed: errno=%d (%s)\n",
                 errno, strerror(errno));
         reportf("No CSF fallback is attempted: the target Mali-G71 is expected to use JM.\n");
         goto kbase_probe_done;
     }
-    reportf("PASS: JM VERSION_CHECK; kernel-reported Kbase UAPI=%u.%u (userspace requested baseline 11.0).\n",
+    reportf("PASS: JM VERSION_CHECK; negotiated Kbase JM UAPI=%u.%u (userspace compatibility ceiling 11.39).\n",
             version.major, version.minor);
 
     struct mate9_kbase_set_flags flags = {
@@ -216,6 +219,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
         { MATE9_KBASE_GPUPROP_MAJOR_REVISION, "GPU major revision" }
     };
     int found_count = 0;
+    int malformed_blob = 0;
     for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); i++) {
         uint64_t value = 0;
         int found = find_kbase_gpu_property(properties, property_bytes, wanted[i].key, &value);
@@ -228,6 +232,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
         } else {
             reportf("FAIL: malformed Kbase GPU properties blob while parsing %s.\n",
                     wanted[i].name);
+            malformed_blob = 1;
             break;
         }
     }
@@ -237,7 +242,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
         reportf("WARN: no known identifying properties were found; preserve the raw response for analysis.\n");
     }
     free(properties);
-    status = 0;
+    status = (!malformed_blob && found_count > 0) ? 0 : -1;
 
 kbase_probe_done:
     close(fd);
