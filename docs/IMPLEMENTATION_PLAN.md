@@ -56,6 +56,46 @@ The APK includes an app-owned Android SurfaceView. It runs the PanVK offscreen r
 
 **Pass criteria:** the Surface belongs to the APK process, its dimensions/format are validated, and 300 lock/copy/post cycles complete without an error. The report must label this as CPU-copy presentation. This gate proves that a real PanVK image can be made visible through the app's Android BufferQueue, but it does not prove Vulkan WSI, VK_KHR_android_surface, VK_KHR_swapchain, or GPU-native swapchain-buffer import.
 
+## Latest device retest — 2026-12-29 20:05 (-03:00)
+
+Corrected Surface Probe build (package `com.ddfilho2.mate9vulkan.surfaceprobe`, app UID 10206) completed one further presentation run:
+
+- Kbase and PanVK identity remained unchanged: Mali-G71 / PanVK-G71 MC8, JM UAPI 11.10, same imported ICD SHA-256.
+- Compute: 300/300 submissions and exact readback `0x12345678`.
+- Offscreen graphics: 100/100 draws and exact center/background pixel checks.
+- Surface geometry was not renegotiated because the window already reported RGBA8888.
+- Progress checkpoints 30 through 300 all completed; final result **300/300**, 7.380 s total / 24.601 ms per posted buffer.
+- Java reported the Surface remained valid after native execution and remained 996x444.
+- This report contains only one presentation invocation after the fix. A same-Activity second invocation is still required before calling Gate 5A repeat-stable.
+
+## Android API 28 WSI feasibility findings
+
+The current app-owned ICD path deliberately calls the PanVK ICD directly via `dlopen`, bypassing Android's platform Vulkan loader. Android's standard `VK_KHR_surface`, `VK_KHR_android_surface` and `VK_KHR_swapchain` objects are normally provided by platform `libvulkan.so`; the platform then communicates with the driver through Android native-buffer support. See the [AOSP Vulkan implementation contract](https://source.android.com/docs/core/graphics/implement-vulkan).
+
+Therefore, the present direct-ICD build cannot get a working Android VkSurfaceKHR/swapchain merely by using the Java SurfaceView or by advertising another extension. We need a deliberate driver-side Android WSI implementation, or a different loader integration.
+
+Source/build review of the currently validated ICD revision:
+
+- Source commit: `JimVulkan/mali-panvk@f43437501d8cd8c0733327adaf87d818d86ce64b`.
+- The driver source has Android AHardwareBuffer / native-buffer import helpers in `panvk_android.c`, but its `panvk_instance.h` WSI platform macro does not include `VK_USE_PLATFORM_ANDROID_KHR`, and `panvk_wsi.c` has no Android Surface interface.
+- The current API 28 packaging script builds with `GRALLOC=0`. It also turns `libhardware` and `libsync` fallbacks into static stubs returning `ENOSYS`. This was intentional for the already-proven offscreen path; it is not an acceptable final configuration for Android AHB/Gralloc WSI.
+- The candidate Android WSI work in [zenithblue-oss/panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android) has a dedicated Android Surface interface and AHB-backed swapchain patch series. Its `wsi/016` patch is documented as tested on a Mali-G615 / CSF 1.21, not on this Mate 9 / Mali-G71 / JM 11.10. It must not be imported as a proven fix.
+- That codebase also documents a driver-owned-AHB linear-layout probe for app processes whose linker namespace cannot load the vendor mapper. This may be relevant to Android 9 but has not been tested on this Huawei firmware.
+
+### Gate 5B — app-owned Android Vulkan WSI experiment
+
+Do not merge WSI code into the known-good offscreen branch until it is independently built and tested. Make a separate experimental branch and keep the validated ICD artifact pinned.
+
+Required sub-gates:
+
+1. Build-time audit: enable Android platform headers/entrypoints and AHB support while keeping API 28 ABI compatibility; no private `libhardware.so` / `libsync.so` unresolved runtime dependencies.
+2. Loader/API audit: direct ICD must explicitly expose the Android surface creation function and the required instance/device WSI functions. Test function lookup before trying swapchain creation.
+3. AHB/gralloc proof: allocate a driver-owned RGBA AHB with GPU render + CPU read usage; obtain/import its dma-buf and prove a known linear layout. Do not guess offsets, stride or modifiers. Reject allocation/layouts that cannot be verified.
+4. First present: create one swapchain image, render a test triangle into the AHB, synchronize GPU completion, copy/present to the Android Surface, and verify the visible/readback pixels.
+5. Lifecycle: run 300 acquire/render/present cycles, a second run without destroying the Surface, then resize/recreate and clean up. Treat native fence and queue ordering explicitly for the older JM UAPI.
+6. Only after the above passes, benchmark frame pacing and decide whether a CPU-copy present path is useful enough for games. This WSI approach may use a CPU copy even though the scene itself is GPU-rendered; it is not zero-copy scanout.
+
+Device-specific risk: the actual board reports `ro.hardware=hi3660`, not a `kirin*` string. Do not assume existing Kirin-specific gralloc usage heuristics will select the right layout for this phone. Measure and validate on-device.
 ## Gate 5 — Native Android Vulkan WSI / swapchain
 
 Android's platform Vulkan loader owns VK_KHR_surface, VK_KHR_android_surface and VK_KHR_swapchain, and discovers the system ICD through the Vulkan HAL. An ordinary APK cannot replace that HAL discovery. Our existing direct dlopen path intentionally bypasses the platform loader, so it cannot inherit the platform's Android Surface/Swapchain wrappers.
