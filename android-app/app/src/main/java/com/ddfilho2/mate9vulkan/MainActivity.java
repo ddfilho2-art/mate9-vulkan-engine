@@ -2,7 +2,6 @@ package com.ddfilho2.mate9vulkan;
 
 import android.app.Activity;
 import android.content.ClipData;
-import android.content.ContentResolver;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.os.Build;
@@ -23,6 +22,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -35,6 +35,8 @@ import java.io.OutputStream;
 import java.util.Date;
 import java.util.Locale;
 import java.security.MessageDigest;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_CREATE_REPORT = 701;
@@ -232,19 +234,41 @@ public final class MainActivity extends Activity {
         File destination = getImportedDriverFile();
         File temporary = new File(directory, "libvulkan_panfrost.so.part");
         long copied = 0;
-        try (InputStream input = getContentResolver().openInputStream(uri);
-             FileOutputStream output = new FileOutputStream(temporary)) {
-            if (input == null) throw new IOException("Não foi possível abrir o arquivo selecionado.");
-            byte[] buffer = new byte[64 * 1024];
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                copied += count;
-                if (copied > 180L * 1024L * 1024L) {
-                    throw new IOException("O arquivo excede o limite seguro de 180 MiB.");
+        boolean extractedFromZip = false;
+        try (InputStream source = getContentResolver().openInputStream(uri)) {
+            if (source == null) throw new IOException("Não foi possível abrir o arquivo selecionado.");
+            BufferedInputStream buffered = new BufferedInputStream(source);
+            buffered.mark(4);
+            int magic0 = buffered.read();
+            int magic1 = buffered.read();
+            buffered.reset();
+            extractedFromZip = magic0 == 0x50 && magic1 == 0x4b;
+
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                if (extractedFromZip) {
+                    boolean found = false;
+                    try (ZipInputStream zip = new ZipInputStream(buffered)) {
+                        ZipEntry entry;
+                        while ((entry = zip.getNextEntry()) != null) {
+                            String entryName = entry.getName();
+                            int slash = entryName.lastIndexOf('/');
+                            String baseName = slash >= 0 ? entryName.substring(slash + 1) : entryName;
+                            if (!entry.isDirectory() && "libvulkan_panfrost.so".equals(baseName)) {
+                                copied = copyLimited(zip, output);
+                                found = true;
+                                break;
+                            }
+                            zip.closeEntry();
+                        }
+                    }
+                    if (!found) {
+                        throw new IOException("O ZIP não contém libvulkan_panfrost.so.");
+                    }
+                } else {
+                    copied = copyLimited(buffered, output);
                 }
-                output.write(buffer, 0, count);
+                output.flush();
             }
-            output.flush();
         } catch (Throwable error) {
             temporary.delete();
             Toast.makeText(this, "Falha ao importar driver: " + describe(error),
@@ -296,7 +320,8 @@ public final class MainActivity extends Activity {
         }
 
         String hash = sha256(destination);
-        String entry = "\n\nPANVK DRIVER IMPORT\nPath: " + destination.getAbsolutePath()
+        String entry = "\n\nPANVK DRIVER IMPORT\nSource: " + (extractedFromZip ? "ZIP package" : "ELF file")
+                + "\nPath: " + destination.getAbsolutePath()
                 + "\nSize: " + destination.length() + " bytes"
                 + "\nSHA-256: " + hash
                 + "\nELF check: PASS (ELF64 / AArch64)"
@@ -304,6 +329,20 @@ public final class MainActivity extends Activity {
         appendReport(entry);
         Toast.makeText(this, "Driver importado e verificado. Ainda não foi carregado.",
                 Toast.LENGTH_LONG).show();
+    }
+
+    private static long copyLimited(InputStream input, OutputStream output) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long copied = 0;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            copied += count;
+            if (copied > 180L * 1024L * 1024L) {
+                throw new IOException("A biblioteca excede o limite de 180 MiB.");
+            }
+            output.write(buffer, 0, count);
+        }
+        return copied;
     }
 
     private static String sha256(File file) {
