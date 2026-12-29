@@ -917,7 +917,7 @@ ahb_probe_cleanup:
     if (image_memory != VK_NULL_HANDLE && free_memory)
         free_memory(device, image_memory, NULL);
     if (device_created && destroy_device) destroy_device(device, NULL);
-    if (instance != VK_NULL_HANDLE) destroy_instance(instance, NULL);
+    if (instance != VK_NULL_HANDLE && destroy_instance) destroy_instance(instance, NULL);
     if (ahb != NULL) AHardwareBuffer_release(ahb);
 ahb_probe_close_library:
     if (library != NULL) {
