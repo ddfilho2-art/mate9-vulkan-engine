@@ -101,8 +101,7 @@ $script:Serial = $Serial
 @(
     "Mate 9 Vulkan Engine - read-only device diagnostics",
     "Timestamp: $(Get-Date -Format o)",
-    "ADB serial: $Serial",
-    "Host: $env:COMPUTERNAME",
+    "ADB target: one authorized device (serial withheld from report)",
     "Note: no device settings, files, permissions or partitions are changed.",
     "Note: permission checks below run as the ADB shell UID, not an APK UID."
 ) | ForEach-Object { Add-ReportLine $_ }
@@ -119,7 +118,7 @@ Add-AdbSection -Title "ANDROID GRAPHICS FEATURES" -Command "pm list features | g
 
 Add-AdbSection -Title "SURFACEFLINGER GPU / EGL / OPENGL STRINGS" -Command "dumpsys SurfaceFlinger | grep -iE 'GLES:|GL_VENDOR|GL_RENDERER|GL_VERSION|Mali|Vulkan|EGL' | head -n 60"
 
-Add-AdbSection -Title "KBASE MODULE AND DEVICE NODE" -Command "echo '-- matching modules --'; cat /proc/modules | grep -iE 'mali|kbase|ump'; echo '-- device nodes --'; ls -l /dev/mali0 /dev/mali /dev/ump 2>&1; echo '-- SELinux label --'; ls -Z /dev/mali0 2>&1; echo '-- module version files --'; for f in /sys/module/mali_kbase/version /sys/module/mali/version; do if [ -r $f ]; then echo $f; cat $f; fi; done"
+Add-AdbSection -Title "KBASE MODULE AND DEVICE NODE" -Command "echo '-- matching modules --'; cat /proc/modules | grep -iE 'mali|kbase|ump'; echo '-- device nodes --'; ls -l /dev/mali0 /dev/mali /dev/ump 2>&1; echo '-- SELinux label --'; ls -Z /dev/mali0 2>&1; echo '-- module version files --'; if [ -r /sys/module/mali_kbase/version ]; then cat /sys/module/mali_kbase/version; fi; if [ -r /sys/module/mali/version ]; then cat /sys/module/mali/version; fi"
 
 Add-AdbSection -Title "KBASE NODE ACCESS AS ADB SHELL UID (NO WRITES)" -Command "id; if [ -e /dev/mali0 ]; then echo 'NODE_EXISTS=yes'; else echo 'NODE_EXISTS=no'; fi; if [ -r /dev/mali0 ]; then echo 'SHELL_READ_PERMISSION=yes'; else echo 'SHELL_READ_PERMISSION=no'; fi; if [ -w /dev/mali0 ]; then echo 'SHELL_WRITE_PERMISSION=yes'; else echo 'SHELL_WRITE_PERMISSION=no'; fi"
 
