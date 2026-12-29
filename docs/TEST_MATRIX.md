@@ -18,6 +18,12 @@ This file separates public capability claims from tests performed on the actual 
 | Vulkan physical-device enumeration | No Mate 9 test | Pending |
 | Offscreen rendering/readback | No Mate 9 test | Pending |
 | Android surface presentation | No Mate 9 test | Pending |
+| Direct PanVK ICD load | Isolated app process | Pending |
+| Instance/device enumeration | Direct ICD entrypoints | Pending |
+| GPU compute shader and exact buffer readback | 1x1x1 dispatch -> 0x12345678 | Pending |
+| Offscreen triangle pixel readback | RGBA8 render target and expected pixels | Planned |
+| Android surface/swapchain | Bounded frame presentation and resize | Planned |
+| Synchronization and stability | Fences, queue idle, bounded repeated submits | Planned |
 | DXVK / game runtime | Out of scope until Vulkan gates pass | Pending |
 
 ## Meaning of results
