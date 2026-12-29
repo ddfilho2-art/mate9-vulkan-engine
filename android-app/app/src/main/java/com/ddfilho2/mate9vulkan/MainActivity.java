@@ -70,7 +70,7 @@ public final class MainActivity extends Activity {
         root.addView(warning);
 
         addButton(root, "Atualizar informações", v -> refresh());
-        addButton(root, "Importar driver PanVK (.so)", v -> importPanvkDriver());
+        addButton(root, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
         addButton(root, "Executar bateria de testes", v -> runSelfTests());
         addButton(root, "Testar abertura do Kbase", v -> testKbase());
         addButton(root, "Salvar relatório TXT", v -> saveReport());
@@ -214,7 +214,7 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_TITLE, "Selecione libvulkan_panfrost.so");
+        intent.putExtra(Intent.EXTRA_TITLE, "Selecione o driver PanVK (.so ou ZIP)");
         try {
             startActivityForResult(intent, REQUEST_IMPORT_DRIVER);
         } catch (Throwable error) {
@@ -420,8 +420,7 @@ public final class MainActivity extends Activity {
             }
 
             tests.append("\nTESTES PLANEJADOS PARA AS PRÓXIMAS FASES\n");
-            tests.append("PENDENTE: renderização gráfica offscreen RGBA8 com leitura e comparação de pixels.\n");
-            tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\n");
+            tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\\n");
             tests.append("PENDENTE: sincronização/fences, 300 submissões e encerramento/reabertura do dispositivo.\n");
             tests.append("PENDENTE: teste limitado de estabilidade/memória e métricas de tempo de GPU/FPS.\n");
             tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
