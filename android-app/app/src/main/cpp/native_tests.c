@@ -7,6 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
 #include "compute_test_spv.h"
 #include "offscreen_vert_spv.h"
@@ -72,6 +76,175 @@ static void *load_symbol(void *library, const char *name) {
 #define LOAD_DEVICE(type, variable, name) \
     type variable = (type)gdpa(device, "vk" name); \
     if (variable == NULL) { reportf("FAIL: missing device function vk%s\n", name); goto cleanup; }
+
+
+/*
+ * Minimal Arm Kbase userspace query ABI.
+ * Layout and ioctl numbers follow Arm's mali_kbase_ioctl.h UAPI
+ * (GPL-2.0 WITH Linux-syscall-note; declarations only).
+ * JM VERSION_CHECK is ioctl nr 0; SET_FLAGS nr 1; GET_GPUPROPS nr 3.
+ * This probe creates no GPU jobs and does not write data to the device.
+ */
+#define MATE9_KBASE_IOCTL_TYPE 0x80
+struct mate9_kbase_version_check {
+    uint16_t major;
+    uint16_t minor;
+};
+struct mate9_kbase_set_flags {
+    uint32_t create_flags;
+};
+struct mate9_kbase_get_gpuprops {
+    uint64_t buffer_ptr;
+    uint32_t size;
+    uint32_t flags;
+};
+#define MATE9_KBASE_VERSION_CHECK_JM \
+    _IOWR(MATE9_KBASE_IOCTL_TYPE, 0, struct mate9_kbase_version_check)
+#define MATE9_KBASE_SET_FLAGS \
+    _IOW(MATE9_KBASE_IOCTL_TYPE, 1, struct mate9_kbase_set_flags)
+#define MATE9_KBASE_GET_GPUPROPS \
+    _IOW(MATE9_KBASE_IOCTL_TYPE, 3, struct mate9_kbase_get_gpuprops)
+#define MATE9_BASE_CONTEXT_SYSTEM_MONITOR_SUBMIT_DISABLED (1u << 1)
+#define MATE9_KBASE_GPUPROP_PRODUCT_ID 1u
+#define MATE9_KBASE_GPUPROP_VERSION_STATUS 2u
+#define MATE9_KBASE_GPUPROP_MINOR_REVISION 3u
+#define MATE9_KBASE_GPUPROP_MAJOR_REVISION 4u
+#define MATE9_KBASE_KNOWN_PROPS_SIZE 4096u
+
+static uint32_t read_le_u32(const uint8_t *p) {
+    return (uint32_t)p[0]
+            | ((uint32_t)p[1] << 8)
+            | ((uint32_t)p[2] << 16)
+            | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t read_le_value(const uint8_t *p, size_t size) {
+    uint64_t value = 0;
+    for (size_t i = 0; i < size; i++) value |= ((uint64_t)p[i]) << (8u * i);
+    return value;
+}
+
+static int find_kbase_gpu_property(const uint8_t *data, size_t length,
+                                   uint32_t wanted_key, uint64_t *value_out) {
+    size_t offset = 0;
+    while (offset + 4u <= length) {
+        uint32_t encoded_key = read_le_u32(data + offset);
+        if (encoded_key == 0) break;
+        offset += 4u;
+        uint32_t key = encoded_key >> 2;
+        uint32_t size_code = encoded_key & 3u;
+        size_t value_size = (size_t)1u << size_code;
+        if (offset + value_size > length) return -1;
+        if (key == wanted_key) {
+            *value_out = read_le_value(data + offset, value_size);
+            return 1;
+        }
+        offset += value_size;
+    }
+    return 0;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    report_length = 0;
+    report_buffer[0] = '\0';
+    reportf("\n============================================================\n");
+    reportf("KBASE JM UAPI / GPU PROPERTIES PROBE\n");
+    reportf("============================================================\n");
+    reportf("Process UID: %u\n", (unsigned)getuid());
+
+    int fd = open("/dev/mali0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        reportf("BLOCKED: open(/dev/mali0, O_RDWR) failed: errno=%d (%s)\n",
+                errno, strerror(errno));
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+    reportf("PASS: opened /dev/mali0 as the APK UID.\n");
+
+    int status = -1;
+    struct mate9_kbase_version_check version = { .major = 11, .minor = 0 };
+    if (ioctl(fd, MATE9_KBASE_VERSION_CHECK_JM, &version) < 0) {
+        reportf("FAIL: Kbase JM VERSION_CHECK ioctl failed: errno=%d (%s)\n",
+                errno, strerror(errno));
+        reportf("No CSF fallback is attempted: the target Mali-G71 is expected to use JM.\n");
+        goto kbase_probe_done;
+    }
+    reportf("PASS: JM VERSION_CHECK; kernel-reported Kbase UAPI=%u.%u (userspace requested baseline 11.0).\n",
+            version.major, version.minor);
+
+    struct mate9_kbase_set_flags flags = {
+        .create_flags = MATE9_BASE_CONTEXT_SYSTEM_MONITOR_SUBMIT_DISABLED
+    };
+    if (ioctl(fd, MATE9_KBASE_SET_FLAGS, &flags) < 0) {
+        reportf("FAIL: Kbase SET_FLAGS handshake failed: errno=%d (%s)\n",
+                errno, strerror(errno));
+        goto kbase_probe_done;
+    }
+    reportf("PASS: Kbase context flags initialized (system hardware-counter submission disabled).\n");
+
+    uint8_t *properties = (uint8_t *)calloc(1, MATE9_KBASE_KNOWN_PROPS_SIZE);
+    if (properties == NULL) {
+        reportf("FAIL: could not allocate GPU property buffer.\n");
+        goto kbase_probe_done;
+    }
+    struct mate9_kbase_get_gpuprops request = {
+        .buffer_ptr = (uint64_t)(uintptr_t)properties,
+        .size = MATE9_KBASE_KNOWN_PROPS_SIZE,
+        .flags = 0
+    };
+    int property_result = ioctl(fd, MATE9_KBASE_GET_GPUPROPS, &request);
+    if (property_result < 0) {
+        reportf("FAIL: Kbase GET_GPUPROPS failed: errno=%d (%s)\n",
+                errno, strerror(errno));
+        free(properties);
+        goto kbase_probe_done;
+    }
+    size_t property_bytes = property_result > 0
+            && property_result <= (int)MATE9_KBASE_KNOWN_PROPS_SIZE
+            ? (size_t)property_result : (size_t)MATE9_KBASE_KNOWN_PROPS_SIZE;
+    reportf("PASS: GET_GPUPROPS query returned %d (parsing up to %zu bytes).\n",
+            property_result, property_bytes);
+
+    struct {
+        uint32_t key;
+        const char *name;
+    } wanted[] = {
+        { MATE9_KBASE_GPUPROP_PRODUCT_ID, "GPU product ID" },
+        { MATE9_KBASE_GPUPROP_VERSION_STATUS, "GPU version status" },
+        { MATE9_KBASE_GPUPROP_MINOR_REVISION, "GPU minor revision" },
+        { MATE9_KBASE_GPUPROP_MAJOR_REVISION, "GPU major revision" }
+    };
+    int found_count = 0;
+    for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); i++) {
+        uint64_t value = 0;
+        int found = find_kbase_gpu_property(properties, property_bytes, wanted[i].key, &value);
+        if (found > 0) {
+            reportf("GPU property %-20s = 0x%llx (%llu)\n", wanted[i].name,
+                    (unsigned long long)value, (unsigned long long)value);
+            found_count++;
+        } else if (found == 0) {
+            reportf("GPU property %-20s = not present in this driver response\n", wanted[i].name);
+        } else {
+            reportf("FAIL: malformed Kbase GPU properties blob while parsing %s.\n",
+                    wanted[i].name);
+            break;
+        }
+    }
+    if (found_count > 0) {
+        reportf("PASS: parsed %d identifying Kbase GPU property/properties.\n", found_count);
+    } else {
+        reportf("WARN: no known identifying properties were found; preserve the raw response for analysis.\n");
+    }
+    free(properties);
+    status = 0;
+
+kbase_probe_done:
+    close(fd);
+    if (status == 0) reportf("KBASE PROBE RESULT: PASS\n");
+    else reportf("KBASE PROBE RESULT: FAIL/BLOCKED\n");
+    return (*env)->NewStringUTF(env, report_buffer);
+}
 
 JNIEXPORT jstring JNICALL
 Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
