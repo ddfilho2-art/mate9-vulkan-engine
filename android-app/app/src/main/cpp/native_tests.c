@@ -784,9 +784,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
             + ((size_t)(actual_desc.height / 2u) * actual_desc.stride
                + actual_desc.width / 2u) * 4u;
     center[0] = 26; center[1] = 204; center[2] = 51; center[3] = 255;
-    int32_t unlock_fence = -1;
-    ahb_result = AHardwareBuffer_unlock(ahb, &unlock_fence);
-    if (unlock_fence >= 0) close(unlock_fence);
+    ahb_result = AHardwareBuffer_unlock(ahb, NULL);
     if (ahb_result != 0) {
         reportf("FAIL: AHardwareBuffer_unlock after CPU write returned %d.\n", ahb_result);
         goto ahb_probe_cleanup;
@@ -804,9 +802,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     uint8_t actual_rgba[4] = {center[0], center[1], center[2], center[3]};
     int pixel_match = actual_rgba[0] == 26 && actual_rgba[1] == 204
             && actual_rgba[2] == 51 && actual_rgba[3] == 255;
-    unlock_fence = -1;
-    ahb_result = AHardwareBuffer_unlock(ahb, &unlock_fence);
-    if (unlock_fence >= 0) close(unlock_fence);
+    ahb_result = AHardwareBuffer_unlock(ahb, NULL);
     if (ahb_result != 0 || !pixel_match) {
         reportf("FAIL: AHB CPU readback: unlock=%d RGBA=(%u,%u,%u,%u).\n",
                 ahb_result, actual_rgba[0], actual_rgba[1], actual_rgba[2], actual_rgba[3]);
