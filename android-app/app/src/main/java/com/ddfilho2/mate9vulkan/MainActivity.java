@@ -420,7 +420,7 @@ public final class MainActivity extends Activity {
             }
 
             tests.append("\nTESTES PLANEJADOS PARA AS PRÓXIMAS FASES\n");
-            tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\\n");
+            tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\n");
             tests.append("PENDENTE: sincronização/fences, 300 submissões e encerramento/reabertura do dispositivo.\n");
             tests.append("PENDENTE: teste limitado de estabilidade/memória e métricas de tempo de GPU/FPS.\n");
             tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
