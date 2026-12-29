@@ -5,6 +5,13 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.os.Build;
+import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
 import android.os.Bundle;
 import android.os.Process;
 import android.view.View;
@@ -18,12 +25,15 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
+import java.io.OutputStream;
 import java.util.Date;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
+    private static final int REQUEST_CREATE_REPORT = 701;
     private TextView reportView;
     private String report = "";
 
@@ -49,6 +59,7 @@ public final class MainActivity extends Activity {
 
         addButton(root, "Atualizar informações", v -> refresh());
         addButton(root, "Testar abertura do Kbase", v -> testKbase());
+        addButton(root, "Salvar relatório TXT", v -> saveReport());
         addButton(root, "Copiar relatório", v -> copyReport());
         addButton(root, "Compartilhar relatório", v -> shareReport());
 
@@ -155,6 +166,9 @@ public final class MainActivity extends Activity {
             out.append("Feature query error: ").append(describe(error)).append('\n');
         }
 
+        section(out, "SYSTEM EGL / OPENGL ES RENDERER");
+        appendEglRenderer(out);
+
         section(out, "SYSTEM GPU LIBRARIES");
         listMatches(out, "/vendor/lib64/egl", new String[] {"mali", "vulkan"});
         listMatches(out, "/vendor/lib64/hw", new String[] {"mali", "vulkan"});
@@ -173,6 +187,114 @@ public final class MainActivity extends Activity {
 
         report = out.toString();
         reportView.setText(report);
+    }
+
+
+    private void saveReport() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "mate9-vulkan-diagnostics.txt");
+        try {
+            startActivityForResult(intent, REQUEST_CREATE_REPORT);
+        } catch (Throwable error) {
+            Toast.makeText(this, "Não foi possível abrir o salvamento: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_CREATE_REPORT || resultCode != RESULT_OK
+                || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+            if (output == null) throw new IOException("The selected document provider returned no output stream");
+            output.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            output.flush();
+            Toast.makeText(this, "Relatório TXT salvo.", Toast.LENGTH_LONG).show();
+        } catch (Throwable error) {
+            Toast.makeText(this, "Falha ao salvar TXT: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static void appendEglRenderer(StringBuilder out) {
+        EGLDisplay display = EGL14.EGL_NO_DISPLAY;
+        EGLContext context = EGL14.EGL_NO_CONTEXT;
+        EGLSurface surface = EGL14.EGL_NO_SURFACE;
+        boolean initialized = false;
+        try {
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            if (display == EGL14.EGL_NO_DISPLAY) {
+                throw new IllegalStateException("eglGetDisplay failed");
+            }
+            int[] version = new int[2];
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+                throw new IllegalStateException("eglInitialize failed: " + eglError());
+            }
+            initialized = true;
+
+            int[] configAttributes = {
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_NONE
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] configCount = new int[1];
+            if (!EGL14.eglChooseConfig(display, configAttributes, 0,
+                    configs, 0, 1, configCount, 0) || configCount[0] < 1) {
+                throw new IllegalStateException("eglChooseConfig failed: " + eglError());
+            }
+
+            int[] contextAttributes = {
+                    EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+                    EGL14.EGL_NONE
+            };
+            context = EGL14.eglCreateContext(display, configs[0],
+                    EGL14.EGL_NO_CONTEXT, contextAttributes, 0);
+            if (context == EGL14.EGL_NO_CONTEXT) {
+                throw new IllegalStateException("eglCreateContext failed: " + eglError());
+            }
+
+            int[] surfaceAttributes = {
+                    EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE
+            };
+            surface = EGL14.eglCreatePbufferSurface(display, configs[0],
+                    surfaceAttributes, 0);
+            if (surface == EGL14.EGL_NO_SURFACE) {
+                throw new IllegalStateException("eglCreatePbufferSurface failed: " + eglError());
+            }
+            if (!EGL14.eglMakeCurrent(display, surface, surface, context)) {
+                throw new IllegalStateException("eglMakeCurrent failed: " + eglError());
+            }
+
+            line(out, "EGL version", EGL14.eglQueryString(display, EGL14.EGL_VERSION));
+            line(out, "EGL vendor", EGL14.eglQueryString(display, EGL14.EGL_VENDOR));
+            line(out, "GL vendor", GLES20.glGetString(GLES20.GL_VENDOR));
+            line(out, "GL renderer", GLES20.glGetString(GLES20.GL_RENDERER));
+            line(out, "GL version", GLES20.glGetString(GLES20.GL_VERSION));
+        } catch (Throwable error) {
+            out.append("EGL renderer probe failed: ").append(describe(error)).append('\n');
+        } finally {
+            if (display != EGL14.EGL_NO_DISPLAY) {
+                if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
+                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context);
+                if (initialized) {
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    EGL14.eglTerminate(display);
+                }
+            }
+        }
+    }
+
+    private static String eglError() {
+        return String.format(Locale.ROOT, "0x%04x", EGL14.eglGetError());
     }
 
     private void testKbase() {
