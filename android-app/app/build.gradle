@@ -29,7 +29,7 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix ".debug"
+            applicationIdSuffix ".debug2"
             versionNameSuffix "-debug"
             debuggable true
         }
