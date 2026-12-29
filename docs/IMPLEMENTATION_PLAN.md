@@ -2,6 +2,20 @@
 
 The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled. Testing is performed by the APK itself, not by games or emulators.
 
+## Latest device evidence — 2026-12-29
+
+Device: Huawei Mate 9 MHA-AL00, Kirin 960 / Mali-G71 MC8, Android 9 / API 28, APK UID 10205. Candidate ICD SHA-256: `30c5c5df37c14125bd790515af83ff5710db7a12a6f18f32ed1c8e71cb3b2b22`.
+
+- **Kbase / GPU identity: PASS.** JM UAPI 11.10 and GET_GPUPROPS succeeded; product ID `0x60a0`, raw GPU ID `0x60a00002`, shader/core mask `0xff`.
+- **Direct ICD / device creation: PASS.** PanVK identifies `PanVK-G71 MC8`, creates a Vulkan 1.3.370 instance/device and compute queue.
+- **Compute / offscreen graphics: PASS.** Two initialization/cleanup cycles each completed 300/300 compute fence submissions and 100/100 offscreen draws; exact compute readback and expected RGBA pixels matched.
+- **Android Surface CPU-copy bridge: INCOMPLETE.** One 300/300 presentation run passed. A subsequent presentation on the same app Surface stopped at frame 180: `ANativeWindow_unlockAndPost` returned `-22` (`EINVAL`) after 179 successful posts. This is a BufferQueue/Surface presentation failure, not a failed PanVK compute or offscreen-render test.
+- **WSI / real Vulkan swapchain: NOT TESTED.** The CPU-copy bridge does not implement `VkSwapchainKHR`.
+
+The follow-up probe avoids calling `ANativeWindow_setBuffersGeometry` when the Surface is already `WINDOW_FORMAT_RGBA_8888`, serializes native test invocations, records Surface create/change/destroy events, and captures dimensions/format/progress at a failed post. This is a targeted hypothesis test: repeated geometry renegotiation may be invalidating or disturbing the vendor BufferQueue, but only a new device run can confirm or reject that hypothesis.
+
+Mesa log warnings remain: `MEM_EXEC_INIT failed (err=25)` uses the driver's SAME_VA fallback; PanVK says it is not well-tested on v6; and no gralloc hardware module is detected. These have not prevented the observed compute/offscreen tests, but native gralloc/WSI remains an independent task.
+
 ## Gate 0 — Android identity and app-UID access
 
 The APK records build/firmware, Android API, ABI, kernel release, CPU, memory summary, EGL/GLES baseline and system graphics library paths.
