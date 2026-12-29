@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(mate9vk C)
+
+find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+set(GENERATED_DIR "\${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "\${GENERATED_DIR}")
+
+set(COMPUTE_SPV "\${GENERATED_DIR}/compute_test.spv")
+set(COMPUTE_HEADER "\${GENERATED_DIR}/compute_test_spv.h")
+
+add_custom_command(
+    OUTPUT "\${COMPUTE_SPV}"
+    COMMAND "\${GLSLANG_VALIDATOR}" -V "\${CMAKE_CURRENT_SOURCE_DIR}/shaders/compute_test.comp" -o "\${COMPUTE_SPV}"
+    DEPENDS "\${CMAKE_CURRENT_SOURCE_DIR}/shaders/compute_test.comp"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "\${COMPUTE_HEADER}"
+    COMMAND "\${Python3_EXECUTABLE}" "\${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+            --input "\${COMPUTE_SPV}" --output "\${COMPUTE_HEADER}" --symbol mate9_compute_spv
+    DEPENDS "\${COMPUTE_SPV}" "\${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+    VERBATIM
+)
+
+add_custom_target(mate9_compute_shader DEPENDS "\${COMPUTE_HEADER}")
+
+add_library(mate9vk SHARED native_tests.c)
+add_dependencies(mate9vk mate9_compute_shader)
+target_include_directories(mate9vk PRIVATE "\${GENERATED_DIR}")
+target_compile_features(mate9vk PRIVATE c_std_11)
+target_compile_options(mate9vk PRIVATE -Wall -Wextra -Werror=return-type -O2)
+target_link_libraries(mate9vk PRIVATE dl log m)
+set_target_properties(mate9vk PROPERTIES
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES
+)
