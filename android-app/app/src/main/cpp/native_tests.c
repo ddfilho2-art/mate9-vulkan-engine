@@ -112,6 +112,15 @@ _Static_assert(sizeof(struct mate9_kbase_get_gpuprops) == 16, "Kbase get-gpuprop
 #define MATE9_KBASE_GPUPROP_VERSION_STATUS 2u
 #define MATE9_KBASE_GPUPROP_MINOR_REVISION 3u
 #define MATE9_KBASE_GPUPROP_MAJOR_REVISION 4u
+#define MATE9_KBASE_GPUPROP_GPU_FREQ_KHZ_MAX 6u
+#define MATE9_KBASE_GPUPROP_GPU_AVAILABLE_MEMORY_SIZE 12u
+#define MATE9_KBASE_GPUPROP_RAW_SHADER_PRESENT 25u
+#define MATE9_KBASE_GPUPROP_RAW_TILER_PRESENT 26u
+#define MATE9_KBASE_GPUPROP_RAW_L2_PRESENT 27u
+#define MATE9_KBASE_GPUPROP_RAW_JS_PRESENT 34u
+#define MATE9_KBASE_GPUPROP_RAW_GPU_ID 55u
+#define MATE9_KBASE_GPUPROP_RAW_COHERENCY_MODE 60u
+#define MATE9_KBASE_GPUPROP_COHERENCY_NUM_GROUPS 61u
 #define MATE9_KBASE_KNOWN_PROPS_SIZE 4096u
 
 static uint32_t read_le_u32(const uint8_t *p) {
@@ -212,23 +221,43 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
     struct {
         uint32_t key;
         const char *name;
+        int hexadecimal;
     } wanted[] = {
-        { MATE9_KBASE_GPUPROP_PRODUCT_ID, "GPU product ID" },
-        { MATE9_KBASE_GPUPROP_VERSION_STATUS, "GPU version status" },
-        { MATE9_KBASE_GPUPROP_MINOR_REVISION, "GPU minor revision" },
-        { MATE9_KBASE_GPUPROP_MAJOR_REVISION, "GPU major revision" }
+        { MATE9_KBASE_GPUPROP_PRODUCT_ID, "GPU product ID", 1 },
+        { MATE9_KBASE_GPUPROP_VERSION_STATUS, "GPU version status", 0 },
+        { MATE9_KBASE_GPUPROP_MINOR_REVISION, "GPU minor revision", 0 },
+        { MATE9_KBASE_GPUPROP_MAJOR_REVISION, "GPU major revision", 0 },
+        { MATE9_KBASE_GPUPROP_RAW_GPU_ID, "Raw GPU ID", 1 },
+        { MATE9_KBASE_GPUPROP_RAW_SHADER_PRESENT, "Raw shader/core mask", 1 },
+        { MATE9_KBASE_GPUPROP_RAW_TILER_PRESENT, "Raw tiler mask", 1 },
+        { MATE9_KBASE_GPUPROP_RAW_L2_PRESENT, "Raw L2 mask", 1 },
+        { MATE9_KBASE_GPUPROP_RAW_JS_PRESENT, "Raw job-slot mask", 1 },
+        { MATE9_KBASE_GPUPROP_RAW_COHERENCY_MODE, "Raw coherency mode", 1 },
+        { MATE9_KBASE_GPUPROP_COHERENCY_NUM_GROUPS, "Coherency groups", 0 },
+        { MATE9_KBASE_GPUPROP_GPU_FREQ_KHZ_MAX, "Max GPU frequency kHz", 0 },
+        { MATE9_KBASE_GPUPROP_GPU_AVAILABLE_MEMORY_SIZE, "GPU available memory", 0 }
     };
     int found_count = 0;
     int malformed_blob = 0;
+    int identity_found = 0;
     for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); i++) {
         uint64_t value = 0;
         int found = find_kbase_gpu_property(properties, property_bytes, wanted[i].key, &value);
         if (found > 0) {
-            reportf("GPU property %-20s = 0x%llx (%llu)\n", wanted[i].name,
-                    (unsigned long long)value, (unsigned long long)value);
+            if (wanted[i].hexadecimal) {
+                reportf("GPU property %-24s = 0x%llx (%llu)\n", wanted[i].name,
+                        (unsigned long long)value, (unsigned long long)value);
+            } else {
+                reportf("GPU property %-24s = %llu\n", wanted[i].name,
+                        (unsigned long long)value);
+            }
             found_count++;
+            if (wanted[i].key == MATE9_KBASE_GPUPROP_PRODUCT_ID
+                    || wanted[i].key == MATE9_KBASE_GPUPROP_RAW_GPU_ID) {
+                identity_found = 1;
+            }
         } else if (found == 0) {
-            reportf("GPU property %-20s = not present in this driver response\n", wanted[i].name);
+            reportf("GPU property %-24s = not present in this driver response\n", wanted[i].name);
         } else {
             reportf("FAIL: malformed Kbase GPU properties blob while parsing %s.\n",
                     wanted[i].name);
@@ -236,13 +265,19 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeKbase(JNIEnv *env, jclass 
             break;
         }
     }
-    if (found_count > 0) {
-        reportf("PASS: parsed %d identifying Kbase GPU property/properties.\n", found_count);
+    if (malformed_blob || !identity_found) {
+        size_t dump_size = property_bytes < 96u ? property_bytes : 96u;
+        reportf("Raw GPU property response (first %zu bytes):", dump_size);
+        for (size_t i = 0; i < dump_size; i++) reportf(" %02x", properties[i]);
+        reportf("\n");
+    }
+    if (identity_found && !malformed_blob) {
+        reportf("PASS: parsed GPU identity from %d Kbase property/properties.\n", found_count);
     } else {
-        reportf("WARN: no known identifying properties were found; preserve the raw response for analysis.\n");
+        reportf("WARN: Kbase property query completed, but no usable product/raw GPU ID was parsed.\n");
     }
     free(properties);
-    status = (!malformed_blob && found_count > 0) ? 0 : -1;
+    status = (!malformed_blob && identity_found) ? 0 : -1;
 
 kbase_probe_done:
     close(fd);
