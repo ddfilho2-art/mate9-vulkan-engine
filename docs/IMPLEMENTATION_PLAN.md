@@ -1,92 +1,62 @@
 # Implementation plan and acceptance gates
 
-The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled.
+The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled. Testing is performed by the APK itself, not by games or emulators.
 
-## Gate 0 — Handset identity and read-only inventory
+## Gate 0 — Android identity and app-UID access
 
-**Status:** waiting for the first ADB report.
+The APK records build/firmware, Android API, ABI, kernel release, CPU, memory summary, EGL/GLES baseline and system graphics library paths.
 
-Collect:
-- model / product / board properties, build fingerprint, Android API and ABI;
-- kernel release and CPU architecture;
-- memory summary;
-- SurfaceFlinger renderer / EGL strings and Android Vulkan feature declarations;
-- Kbase module presence, /dev/mali0 metadata, SELinux label and shell-UID read/write-openability indicators;
-- candidate system Vulkan / Mali library paths.
+It attempts O_RDONLY and O_RDWR open/close of /dev/mali0 as its own UID.
 
-**Pass criteria:** report identifies an arm64 Mate 9 on API 28 and confirms the GPU and Kbase node by runtime evidence. Differences from the public specification are documented, not overridden.
+**Pass criteria:** Mate 9 MHA-AL00 / arm64 / Android API 28 is confirmed from runtime data and the APK UID can open the Kbase node. The factory graphics renderer is only a baseline.
 
-## Gate 1 — Kbase profile identification
+## Gate 1 — Kbase UAPI and exact GPU identity
 
-Run a purpose-built non-root probe from a normal app process. It must:
-- report its own UID;
-- attempt an O_RDONLY and O_RDWR open of /dev/mali0 (no writes);
-- report errno on failure;
-- use only documented query/version ioctls from the exact Kbase UAPI header revision;
-- identify GPU ID, product/revision, JM/CSF frontend, UAPI and relevant memory/core properties.
+The native probe opens a fresh /dev/mali0 descriptor as the APK UID, negotiates the JM UAPI with version 11.39 as its compatibility ceiling, sends the documented context-flags handshake and calls the documented GPU-properties query. It records raw product ID, version status, major/minor GPU revision and the negotiated UAPI. The query path does not submit GPU jobs.
 
-**Pass criteria:** app-UID open succeeds and the driver profile tuple is complete. An ADB shell result is not a substitute. If open is denied, stop the PanVK integration path and investigate only supported, non-root options; do not chmod the node or weaken SELinux.
+**Pass criteria:** the JM handshake and GPU-properties query both succeed, the property blob is structurally valid and identifying properties are present. Use the returned values to build the exact profile key. A shell-UID result is not a substitute.
 
-## Gate 2 — Build and load the candidate PanVK ICD
+If the JM handshake fails, do not try arbitrary ioctl numbers or CSF fallback on this expected G71 device. Preserve errno and investigate the exact vendor kernel/API. Do not chmod the node or weaken SELinux.
 
-Pin the complete source commit and toolchain. Produce an ARM64 Android/Bionic library with:
-- verified ELF64 / AArch64;
-- no glibc or X11 dependency;
-- required ICD loader exports;
-- Android API compatibility checked against API 28;
-- a source manifest, build manifest and SHA-256.
+## Gate 2 — Import and load the candidate PanVK ICD
 
-**Pass criteria:** the target APK process loads the ICD and enumerates a physical device without linker errors, Kbase ioctl failures or GPU faults. Record the reported device name, driverInfo, Vulkan API version and extensions.
+Import a pinned ARM64 Android/Bionic libvulkan_panfrost.so or a release ZIP containing it. The APK verifies ELF64/AArch64, file size and SHA-256 and stores it in private app storage. It then uses dlopen and the ICD entrypoints in the APK process, without changing Android's system loader or Vulkan HAL.
 
-## Gate 3 — Independent Vulkan self-test suite
+**Pass criteria:** the library loads, exports the ICD functions, creates an instance, enumerates the physical GPU and reports the expected G71 identity. Native dependencies and Android API 28 compatibility must be checked separately.
 
-Run the app's direct-ICD test harness, without a game or emulator:
-1. load the exact imported PanVK ICD and verify its SHA-256 / ELF dependencies;
-2. negotiate ICD interface and create a Vulkan instance;
-3. enumerate the physical GPU and record device ID, API, driver, features, extensions, queue and memory limits;
-4. create a logical device and compute-capable queue;
-5. allocate, bind and map host-visible storage memory;
-6. compile/load a deterministic SPIR-V compute shader, create its descriptor and pipeline;
-7. submit a 1x1x1 compute dispatch, wait for a fence and verify the exact 0x12345678 readback.
+## Gate 3 — Vulkan compute and memory test
 
-**Pass criteria:** all implemented checks report PASS and the output matches exactly. A Vulkan version string alone is not a pass. The factory Android Vulkan driver is never counted as a PanVK pass.
+The built-in deterministic compute test creates a Vulkan device and compute queue, allocates/maps a host-visible storage buffer, builds a SPIR-V compute pipeline and dispatches a 1x1x1 workgroup ten times. It waits for fences and reads the buffer back.
 
-## Gate 4 — Offscreen graphics and presentation
+**Pass criteria:** all submissions and waits succeed and the returned value is exactly 0x12345678. A Vulkan version string is not a pass.
 
-1. RGBA8 offscreen render target, render pass and framebuffer;
-2. real vertex + fragment shader pipeline and triangle draw;
-3. image-to-buffer readback with expected inside/outside pixels;
-4. Android surface and swapchain creation;
-5. bounded present loop (at least 300 frames), resize/recreate and clean shutdown.
+## Gate 4 — Offscreen graphics pixel test
 
-**Pass criteria:** exact pixel validation, stable acquire/submit/present synchronization and clean repeated startup/shutdown.
+The built-in graphics test creates a 32x32 RGBA8 image, render pass, framebuffer and vertex/fragment pipeline. It draws a green triangle, copies the image to host-visible memory and checks a center pixel and a background pixel against known expected colors.
 
-## Gate 5 — Stability and resource behavior
+**Pass criteria:** center and outside pixels match within the defined tolerance. This confirms graphics pipeline execution without a window, game or emulator.
 
-Run bounded 10/100/300 iteration submissions, reinitialize the device and record device-lost errors, crashes, memory allocation failures, CPU/GPU timing and thermals where available. No long thermal soak runs automatically.
+## Gate 5 — Android surface and swapchain
 
-**Pass criteria:** repeated runs complete without hang, progressive memory leak or GPU reset.
+Add VK_KHR_android_surface / VK_KHR_swapchain creation against the app's own Surface, bounded presentation, resize/recreate, synchronization and clean shutdown.
 
-## Gate 4 — Stability and resource behavior
+**Pass criteria:** at least 300 bounded frames complete and the app can repeat startup/shutdown without device loss or stuck fences.
 
-Run short tests before long sessions. Track:
-- GPU reset / device-lost errors;
-- process crashes and tombstones;
-- memory allocation failures and system low-memory kills;
-- CPU/GPU frequency and temperature where publicly readable;
-- frame time, FPS and visual correctness.
+## Gate 6 — Stability and performance
 
-**Pass criteria:** repeated short workloads complete, no progressive memory leak, and logs identify the exact binary and source revision.
+Add bounded 10/100/300 dispatch/render iterations, second initialization, memory tracking and GPU/CPU timing. Record thermal/frequency information when available. Long thermal soak tests remain opt-in.
 
-## Gate 5 — Windows game runtime
+**Pass criteria:** no hang, GPU reset, progressive memory leak or app crash across repeated short runs.
 
-Only after Gate 3 and Gate 4 pass:
-- integrate the PanVK library into an isolated runtime;
-- test Vulkan sample first, then DXVK/D3D9, then D3D10/11;
-- investigate Wine / FEX compatibility separately from the graphics driver;
-- choose game tests according to the phone's memory and thermal limits.
+## Gate 7 — Game runtime integration
 
-D3D12 is not an initial target. It requires features and resource behavior that may not be available or performant on Bifrost v6.
+Only after compute, offscreen graphics, surface presentation and stability pass:
+- integrate PanVK into an isolated runtime;
+- test DXVK/D3D9 then D3D10/11;
+- investigate Wine/FEX compatibility separately;
+- choose lightweight games only as supplemental compatibility tests.
+
+Games and emulators are not acceptance tests for the driver. D3D12 is not an initial target.
 
 ## Build/release discipline
 
@@ -95,6 +65,6 @@ Every artifact must have:
 - Mesa revision / patch-set hash where applicable;
 - NDK version, Android API target, compiler and build flags;
 - output SHA-256 and ELF validation;
-- device test matrix with pass/fail and raw logs.
+- device test matrix with PASS/FAIL/BLOCKED/SKIP/PENDING and raw TXT logs.
 
-Never use "works" to describe an untested target. Use: builds, loads, enumerates, renders, presents, or runs a game according to the gate actually passed.
+Never use "works" to describe an untested target. Use "builds", "loads", "enumerates", "computes", "renders offscreen", "presents" or "runs a game" according to the gate actually passed.
