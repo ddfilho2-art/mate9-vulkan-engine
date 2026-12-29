@@ -8,7 +8,7 @@ This file separates source/build coverage from tests performed on the actual Mat
 | Android 9 / API 28 / arm64 | Android Build properties | Implemented | Pending |
 | Mali GPU identity | Kbase GPU property product ID and revisions | Implemented | Pending |
 | Kbase node access | APK UID O_RDONLY / O_RDWR open/close | Implemented | Pending |
-| Kbase JM UAPI version | Documented VERSION_CHECK | Implemented | Pending |
+| Kbase JM UAPI version | VERSION_CHECK query with userspace version 0.0 | Implemented | Pending |
 | Kbase context query setup | Documented SET_FLAGS | Implemented | Pending |
 | Kbase GPU property response | Documented GET_GPUPROPS and parser | Implemented | Pending |
 | PanVK import | ELF64/AArch64 check and SHA-256 | Implemented | Pending |
