@@ -38,6 +38,52 @@ static void reportf(const char *format, ...) {
     }
 }
 
+
+static void append_mesa_log_tail(const char *path) {
+    if (path == NULL || path[0] == 0) return;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        reportf("MESA driver log: file was not created or could not be opened.\n");
+        return;
+    }
+
+    if (fseek(file, 0, SEEK_END) != 0) {
+        reportf("MESA driver log: could not seek to end.\n");
+        fclose(file);
+        return;
+    }
+    long file_size = ftell(file);
+    if (file_size < 0) {
+        reportf("MESA driver log: could not determine file size.\n");
+        fclose(file);
+        return;
+    }
+
+    const long max_tail = 12L * 1024L;
+    long start = file_size > max_tail ? file_size - max_tail : 0;
+    if (fseek(file, start, SEEK_SET) != 0) {
+        reportf("MESA driver log: could not seek to log tail.\n");
+        fclose(file);
+        return;
+    }
+
+    reportf("\n============================================================\n");
+    reportf("MESA / PANVK INTERNAL DRIVER LOG (last %ld bytes)\n", file_size - start);
+    reportf("============================================================\n");
+    if (start > 0) reportf("[Earlier log lines omitted; report contains final 12 KiB.]\n");
+
+    char line[512];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        reportf("%s", line);
+        if (report_length >= REPORT_CAPACITY - 1024) {
+            reportf("\n[Report capacity reached; remaining Mesa log omitted.]\n");
+            break;
+        }
+    }
+    if (file_size == 0) reportf("[Log file is empty.]\n");
+    fclose(file);
+}
+
 static const char *vk_result_name(VkResult result) {
     switch (result) {
         case VK_SUCCESS: return "VK_SUCCESS";
@@ -328,10 +374,32 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     }
 
     reportf("Driver path: %s\n", path);
+    char mesa_log_path[1024];
+    int mesa_log_path_len = snprintf(mesa_log_path, sizeof(mesa_log_path),
+                                     "%s.mesa.log", path);
+    if (mesa_log_path_len > 0 && (size_t)mesa_log_path_len < sizeof(mesa_log_path)) {
+        unlink(mesa_log_path);
+        if (setenv("MESA_LOG_FILE", mesa_log_path, 1) == 0) {
+            reportf("MESA_LOG_FILE enabled: %s\n", mesa_log_path);
+        } else {
+            reportf("WARN: could not set MESA_LOG_FILE (errno=%d).\n", errno);
+            mesa_log_path[0] = 0;
+        }
+    } else {
+        reportf("WARN: Mesa log path is too long; internal log capture disabled.\n");
+        mesa_log_path[0] = 0;
+    }
+    setenv("MESA_LOG_LEVEL", "debug", 1);
+    setenv("PANVK_DEBUG", "startup", 1);
+
     void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (library == NULL) {
         const char *error = dlerror();
         reportf("FAIL: dlopen: %s\n", error == NULL ? "unknown linker error" : error);
+        append_mesa_log_tail(mesa_log_path);
+        unsetenv("MESA_LOG_FILE");
+        unsetenv("MESA_LOG_LEVEL");
+        unsetenv("PANVK_DEBUG");
         (*env)->ReleaseStringUTFChars(env, driver_path, path);
         return (*env)->NewStringUTF(env, report_buffer);
     }
@@ -1487,6 +1555,10 @@ cleanup:
     }
 cleanup_library:
     dlclose(library);
+    append_mesa_log_tail(mesa_log_path);
+    unsetenv("MESA_LOG_FILE");
+    unsetenv("MESA_LOG_LEVEL");
+    unsetenv("PANVK_DEBUG");
     (*env)->ReleaseStringUTFChars(env, driver_path, path);
     return (*env)->NewStringUTF(env, report_buffer);
 }
