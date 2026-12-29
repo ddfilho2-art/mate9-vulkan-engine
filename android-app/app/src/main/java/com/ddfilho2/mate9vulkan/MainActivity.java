@@ -465,7 +465,6 @@ public final class MainActivity extends Activity {
                         .append(nativeHeapAfterBytes).append(" bytes (delta ")
                         .append(nativeHeapAfterBytes - nativeHeapBeforeBytes).append(" bytes)\n");
                 tests.append("Memory deltas are informational; no pass/fail threshold is inferred from one sample.\n");
-                }
             } else {
                 tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
                 tests.append("A GPU/EGL do sistema será registrada como referência, mas não contará como aprovação do PanVK.\n");
