@@ -12,7 +12,7 @@ It attempts O_RDONLY and O_RDWR open/close of /dev/mali0 as its own UID.
 
 ## Gate 1 — Kbase UAPI and exact GPU identity
 
-The native probe opens a fresh /dev/mali0 descriptor as the APK UID, negotiates the JM UAPI with version 11.39 as its compatibility ceiling, sends the documented context-flags handshake and calls the documented GPU-properties query. It records raw product ID, version status, major/minor GPU revision and the negotiated UAPI. The query path does not submit GPU jobs.
+The native probe opens a fresh /dev/mali0 descriptor as the APK UID, negotiates the JM UAPI by requesting userspace version 0.0 (the kernel returns the version it implements), sends the documented context-flags handshake, asks GET_GPUPROPS for the serialized blob length with size=0, then allocates and reads the property blob. It records raw product ID, version status, major/minor GPU revision and the negotiated UAPI. The query path does not submit GPU jobs.
 
 **Pass criteria:** the JM handshake and GPU-properties query both succeed, the property blob is structurally valid and identifying properties are present. Use the returned values to build the exact profile key. A shell-UID result is not a substitute.
 
