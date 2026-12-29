@@ -200,8 +200,8 @@ if old_pack not in source:
     raise SystemExit("Could not locate expected kbase_pack_atoms body; refusing to patch.")
 source = source.replace(old_pack, new_pack, 1)
 
-start_marker = "static enum kbase_atom_layout\\nkbase_probe_atom_layout(int fd)\\n{"
-end_marker = "\\nstatic int\\nkbase_probe_atom_layout_fd"
+start_marker = "static enum kbase_atom_layout\nkbase_probe_atom_layout(int fd)\n{"
+end_marker = "\nstatic int\nkbase_probe_atom_layout_fd"
 start = source.find(start_marker)
 end = source.find(end_marker, start + len(start_marker))
 if start < 0 or end < 0:
@@ -327,7 +327,7 @@ fi
 if grep -qi 'libX11' "$OUT_DIR/dynamic-dependencies.txt"; then
     die "Android driver unexpectedly depends on X11."
 fi
-if grep -Eq 'Shared library: \\[(libhardware|libsync)\\.so\\]' "$OUT_DIR/dynamic-dependencies.txt"; then
+if grep -Eq 'Shared library: \[(libhardware|libsync)\.so\]' "$OUT_DIR/dynamic-dependencies.txt"; then
     die "Android app-process driver still has private libhardware/libsync DT_NEEDED dependencies."
 fi
 
