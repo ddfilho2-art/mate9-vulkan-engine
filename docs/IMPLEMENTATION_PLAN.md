@@ -38,17 +38,34 @@ Pin the complete source commit and toolchain. Produce an ARM64 Android/Bionic li
 
 **Pass criteria:** the target APK process loads the ICD and enumerates a physical device without linker errors, Kbase ioctl failures or GPU faults. Record the reported device name, driverInfo, Vulkan API version and extensions.
 
-## Gate 3 — Minimal Vulkan functionality
+## Gate 3 — Independent Vulkan self-test suite
 
-Run in increasing order:
-1. instance and physical-device enumeration;
-2. logical-device creation and queue retrieval;
-3. offscreen image / buffer allocation;
-4. clear + readback / deterministic pixel check;
-5. shader compilation and a small draw/compute workload;
-6. Android surface + swapchain presentation.
+Run the app's direct-ICD test harness, without a game or emulator:
+1. load the exact imported PanVK ICD and verify its SHA-256 / ELF dependencies;
+2. negotiate ICD interface and create a Vulkan instance;
+3. enumerate the physical GPU and record device ID, API, driver, features, extensions, queue and memory limits;
+4. create a logical device and compute-capable queue;
+5. allocate, bind and map host-visible storage memory;
+6. compile/load a deterministic SPIR-V compute shader, create its descriptor and pipeline;
+7. submit a 1x1x1 compute dispatch, wait for a fence and verify the exact 0x12345678 readback.
 
-**Pass criteria:** each step has a separate log and deterministic result; no system driver replacement, root or kernel modification. A Vulkan version string alone is not a pass.
+**Pass criteria:** all implemented checks report PASS and the output matches exactly. A Vulkan version string alone is not a pass. The factory Android Vulkan driver is never counted as a PanVK pass.
+
+## Gate 4 — Offscreen graphics and presentation
+
+1. RGBA8 offscreen render target, render pass and framebuffer;
+2. real vertex + fragment shader pipeline and triangle draw;
+3. image-to-buffer readback with expected inside/outside pixels;
+4. Android surface and swapchain creation;
+5. bounded present loop (at least 300 frames), resize/recreate and clean shutdown.
+
+**Pass criteria:** exact pixel validation, stable acquire/submit/present synchronization and clean repeated startup/shutdown.
+
+## Gate 5 — Stability and resource behavior
+
+Run bounded 10/100/300 iteration submissions, reinitialize the device and record device-lost errors, crashes, memory allocation failures, CPU/GPU timing and thermals where available. No long thermal soak runs automatically.
+
+**Pass criteria:** repeated runs complete without hang, progressive memory leak or GPU reset.
 
 ## Gate 4 — Stability and resource behavior
 
