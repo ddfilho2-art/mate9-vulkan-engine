@@ -76,4 +76,4 @@ O script PowerShell em `scripts/collect-mate9-diagnostics.ps1` é uma alternativ
 
 ## Estado atual
 
-Ver [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) e [docs/TECHNICAL_BASELINE.md](docs/TECHNICAL_BASELINE.md). O primeiro gate pendente é executar a coleta ADB e confirmar o hardware/software instalado.
+Ver [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) e [docs/TECHNICAL_BASELINE.md](docs/TECHNICAL_BASELINE.md). O primeiro gate pendente é instalar o APK diagnóstico, gerar o TXT no próprio telefone e confirmar o hardware/software real.
