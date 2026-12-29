@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_IMPORT_DRIVER = 702;
     private static native String nativeRunPanvkTests(String driverPath, Surface surface, int presentationFrames);
     private static native String nativeProbeKbase();
+    private static native String nativeProbeAhb(String driverPath);
 
     static {
         System.loadLibrary("mate9vk");
@@ -126,6 +127,7 @@ public final class MainActivity extends Activity {
         addButton(root, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
         addButton(root, "Executar bateria de testes", v -> runSelfTests());
         addButton(root, "Testar apresentação Android (300 frames)", v -> runSurfacePresentationTest());
+        addButton(root, "Testar AHardwareBuffer + importação PanVK", v -> runAhbImportProbe());
         addButton(root, "Testar abertura do Kbase", v -> testKbase());
         addButton(root, "Salvar relatório TXT", v -> saveReport());
         addButton(root, "Copiar relatório", v -> copyReport());
@@ -594,6 +596,40 @@ public final class MainActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             });
         }, "mate9-surface-present").start();
+    }
+
+    private void runAhbImportProbe() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "Já existe um teste nativo em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        File driver = getImportedDriverFile();
+        if (!driver.isFile()) {
+            Toast.makeText(this, "Importe o driver PanVK antes do teste.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        nativeTestsRunning = true;
+        Toast.makeText(this, "Testando AHardwareBuffer e importação pelo PanVK.",
+                Toast.LENGTH_LONG).show();
+        new Thread(() -> {
+            String result;
+            try {
+                result = nativeProbeAhb(driver.getAbsolutePath());
+            } catch (Throwable error) {
+                result = "FAIL: AHardwareBuffer/PanVK JNI probe: " + describe(error) + "\n";
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                appendReport("\n\n============================================================\n");
+                appendReport("ANDROID HARDWARE BUFFER / PANVK IMPORT PROBE\n");
+                appendReport("============================================================\n");
+                appendReport(finalResult);
+                nativeTestsRunning = false;
+                Toast.makeText(this, "Teste AHardwareBuffer concluído. Salve o TXT.",
+                        Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-ahb-probe").start();
     }
 
     private void appendReport(String text) {
