@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "compute_test_spv.h"
 
@@ -159,6 +160,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
+    VkExtensionProperties *device_extensions = NULL;
     void *mapped = NULL;
     PFN_vkGetInstanceProcAddr gipa_dispatch = (PFN_vkGetInstanceProcAddr)icd_gipa;
     PFN_vkGetDeviceProcAddr gdpa = NULL;
@@ -176,6 +178,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     LOAD_INSTANCE(PFN_vkGetPhysicalDeviceMemoryProperties, get_memory_properties, "GetPhysicalDeviceMemoryProperties");
     LOAD_INSTANCE(PFN_vkGetPhysicalDeviceQueueFamilyProperties, get_queue_families, "GetPhysicalDeviceQueueFamilyProperties");
     LOAD_INSTANCE(PFN_vkGetPhysicalDeviceFeatures, get_physical_device_features, "GetPhysicalDeviceFeatures");
+    LOAD_INSTANCE(PFN_vkEnumerateDeviceExtensionProperties, enumerate_device_extensions, "EnumerateDeviceExtensionProperties");
     LOAD_INSTANCE(PFN_vkGetPhysicalDeviceFormatProperties, get_format_properties, "GetPhysicalDeviceFormatProperties");
     LOAD_INSTANCE(PFN_vkCreateDevice, create_device, "CreateDevice");
     LOAD_INSTANCE(PFN_vkDestroyInstance, destroy_instance, "DestroyInstance");
@@ -206,11 +209,16 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     reportf("GPU: %s\n", properties.deviceName);
     reportf("GPU vendorID=0x%04x deviceID=0x%04x deviceType=%u\n",
             properties.vendorID, properties.deviceID, properties.deviceType);
-    reportf("Driver version=%u Vulkan API=%u.%u.%u\n",
+    reportf("Driver version=%u Vulkan API=%u.%u.%u\\n",
             properties.driverVersion,
             VK_VERSION_MAJOR(properties.apiVersion),
             VK_VERSION_MINOR(properties.apiVersion),
             VK_VERSION_PATCH(properties.apiVersion));
+    reportf("Limits: maxImage2D=%u maxStorageBufferRange=%u minStorageBufferOffsetAlignment=%llu timestampPeriod=%.3f ns\\n",
+            properties.limits.maxImageDimension2D,
+            properties.limits.maxStorageBufferRange,
+            (unsigned long long)properties.limits.minStorageBufferOffsetAlignment,
+            properties.limits.timestampPeriod);
 
     VkPhysicalDeviceMemoryProperties memory_properties;
     memset(&memory_properties, 0, sizeof(memory_properties));
@@ -218,9 +226,37 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     reportf("Memory: %u type(s), %u heap(s)\n",
             memory_properties.memoryTypeCount, memory_properties.memoryHeapCount);
     for (uint32_t i = 0; i < memory_properties.memoryHeapCount; i++) {
-        reportf("  heap[%u]=%llu MiB flags=0x%x\n", i,
+        reportf("  heap[%u]=%llu MiB flags=0x%x\\n", i,
                 (unsigned long long)(memory_properties.memoryHeaps[i].size / (1024u * 1024u)),
                 memory_properties.memoryHeaps[i].flags);
+    }
+    for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++) {
+        reportf("  memoryType[%u] heap=%u flags=0x%x\\n", i,
+                memory_properties.memoryTypes[i].heapIndex,
+                memory_properties.memoryTypes[i].propertyFlags);
+    }
+
+    uint32_t extension_count = 0;
+    result = enumerate_device_extensions(physical, NULL, &extension_count, NULL);
+    if (result == VK_SUCCESS && extension_count > 0) {
+        if (extension_count > 192) extension_count = 192;
+        device_extensions = (VkExtensionProperties *)calloc(extension_count, sizeof(VkExtensionProperties));
+        if (device_extensions != NULL) {
+            result = enumerate_device_extensions(physical, NULL, &extension_count, device_extensions);
+            if (result == VK_SUCCESS) {
+                reportf("Device extensions (%u):\\n", extension_count);
+                for (uint32_t i = 0; i < extension_count; i++) {
+                    reportf("  %s\\n", device_extensions[i].extensionName);
+                }
+            } else {
+                reportf("WARN: extension enumeration returned %s\\n", vk_result_name(result));
+            }
+        } else {
+            reportf("WARN: could not allocate extension list\\n");
+        }
+    } else {
+        reportf("WARN: device extension enumeration returned %s, count=%u\\n",
+                vk_result_name(result), extension_count);
     }
 
     VkFormatProperties rgba_properties;
@@ -259,6 +295,13 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     VkPhysicalDeviceFeatures supported_features;
     memset(&supported_features, 0, sizeof(supported_features));
     get_physical_device_features(physical, &supported_features);
+    reportf("Features: robustBufferAccess=%u geometryShader=%u tessellationShader=%u shaderInt64=%u shaderFloat64=%u sparseBinding=%u\\n",
+            supported_features.robustBufferAccess,
+            supported_features.geometryShader,
+            supported_features.tessellationShader,
+            supported_features.shaderInt64,
+            supported_features.shaderFloat64,
+            supported_features.sparseBinding);
 
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info = {
@@ -283,6 +326,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     LOAD_DEVICE(PFN_vkGetDeviceQueue, get_device_queue, "GetDeviceQueue");
     LOAD_DEVICE(PFN_vkQueueSubmit, queue_submit, "QueueSubmit");
     LOAD_DEVICE(PFN_vkWaitForFences, wait_for_fences, "WaitForFences");
+    LOAD_DEVICE(PFN_vkResetFences, reset_fences, "ResetFences");
     LOAD_DEVICE(PFN_vkCreateFence, create_fence, "CreateFence");
     LOAD_DEVICE(PFN_vkDestroyFence, destroy_fence, "DestroyFence");
     LOAD_DEVICE(PFN_vkCreateBuffer, create_buffer, "CreateBuffer");
@@ -502,7 +546,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     }
     VkCommandBufferBeginInfo begin_info = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+        .flags = 0
     };
     result = begin_command_buffer(command_buffer, &begin_info);
     if (result != VK_SUCCESS) {
@@ -546,17 +590,39 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
         .commandBufferCount = 1,
         .pCommandBuffers = &command_buffer
     };
-    result = queue_submit(queue, 1, &submit_info, fence);
-    if (result != VK_SUCCESS) {
-        reportf("FAIL: vkQueueSubmit returned %s (%d).\n", vk_result_name(result), result);
-        goto cleanup;
+    struct timespec dispatch_start;
+    struct timespec dispatch_end;
+    clock_gettime(CLOCK_MONOTONIC, &dispatch_start);
+    const uint32_t dispatch_repetitions = 10;
+    for (uint32_t iteration = 0; iteration < dispatch_repetitions; iteration++) {
+        if (iteration > 0) {
+            result = reset_fences(device, 1, &fence);
+            if (result != VK_SUCCESS) {
+                reportf("FAIL: vkResetFences on iteration %u returned %s (%d).\\n",
+                        iteration + 1, vk_result_name(result), result);
+                goto cleanup;
+            }
+        }
+        result = queue_submit(queue, 1, &submit_info, fence);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: vkQueueSubmit on iteration %u returned %s (%d).\\n",
+                    iteration + 1, vk_result_name(result), result);
+            goto cleanup;
+        }
+        result = wait_for_fences(device, 1, &fence, VK_TRUE, 10000000000ULL);
+        if (result != VK_SUCCESS) {
+            reportf("FAIL: GPU fence wait on iteration %u returned %s (%d).\\n",
+                    iteration + 1, vk_result_name(result), result);
+            goto cleanup;
+        }
     }
-    result = wait_for_fences(device, 1, &fence, VK_TRUE, 30000000000ULL);
-    if (result != VK_SUCCESS) {
-        reportf("FAIL: GPU fence wait returned %s (%d).\n", vk_result_name(result), result);
-        goto cleanup;
-    }
-    reportf("PASS: command submission completed and fence signalled.\n");
+    clock_gettime(CLOCK_MONOTONIC, &dispatch_end);
+    double dispatch_ms = (double)(dispatch_end.tv_sec - dispatch_start.tv_sec) * 1000.0
+            + (double)(dispatch_end.tv_nsec - dispatch_start.tv_nsec) / 1000000.0;
+    reportf("PASS: compute command submitted and fence signalled %u/%u times.\\n",
+            dispatch_repetitions, dispatch_repetitions);
+    reportf("Compute wall time: %.3f ms total, %.3f ms per dispatch+fence (CPU+GPU).\\n",
+            dispatch_ms, dispatch_ms / (double)dispatch_repetitions);
 
     if ((chosen_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
         PFN_vkInvalidateMappedMemoryRanges invalidate_ranges =
@@ -589,6 +655,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     reportf("PASS: PanVK core smoke + compute validation completed.\n");
 
 cleanup:
+    free(device_extensions);
     if (device != VK_NULL_HANDLE) {
         if (mapped != NULL) {
             PFN_vkUnmapMemory unmap_fn = (PFN_vkUnmapMemory)gdpa(device, "vkUnmapMemory");
