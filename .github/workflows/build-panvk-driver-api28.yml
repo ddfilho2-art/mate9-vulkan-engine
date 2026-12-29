@@ -32,7 +32,7 @@ jobs:
           ref: f43437501d8cd8c0733327adaf87d818d86ce64b
           path: work/panvk
 
-      - name: Install LLVM 21 and build dependencies
+      - name: Install LLVM 20 and build dependencies
         shell: bash
         run: |
           sudo apt-get update
@@ -42,8 +42,8 @@ jobs:
           sudo ./llvm.sh 21
           sudo apt-get update
           sudo apt-get install -y \
-            llvm-21-dev libclang-21-dev clang-21 lld-21 \
-            libclc-21-dev libllvmspirvlib-21-dev \
+            llvm-20-dev libclang-20-dev clang-20 lld-20 \
+            libclc-20-dev libllvmspirvlib-20-dev \
             glslang-tools ninja-build pkg-config \
             python3 python3-venv unzip zip \
             libexpat1-dev zlib1g-dev
@@ -71,7 +71,7 @@ jobs:
         env:
           PANVK_EXPECTED_COMMIT: f43437501d8cd8c0733327adaf87d818d86ce64b
         run: |
-          export PATH="$RUNNER_TEMP/panvk-venv/bin:/usr/lib/llvm-21/bin:$PATH"
+          export PATH="$RUNNER_TEMP/panvk-venv/bin:/usr/lib/llvm-20/bin:$PATH"
           ./scripts/build-panvk-driver-api28.sh \
             "$GITHUB_WORKSPACE/work/panvk" \
             "$ANDROID_HOME/ndk/29.0.14206865" \
