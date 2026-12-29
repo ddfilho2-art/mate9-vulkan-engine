@@ -40,8 +40,8 @@ grep -q "'minApi': 28" android/package.py || die "API 28 package metadata substi
 export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
-echo "Building PanVK source $ACTUAL_COMMIT for Android API 28 / arm64-v8a."
-ANDROID_NDK_HOME="$NDK" BUILD_DIR="$BUILD_DIR" sh ./build.sh "$NDK"
+echo "Building PanVK source $ACTUAL_COMMIT for Android API 28 / arm64-v8a (GRALLOC=0; offscreen-only bring-up)."
+ANDROID_NDK_HOME="$NDK" BUILD_DIR="$BUILD_DIR" GRALLOC=0 sh ./build.sh "$NDK"
 
 shopt -s nullglob
 packages=(dist/mali-panvk-*.zip)
