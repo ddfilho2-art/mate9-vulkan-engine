@@ -1,38 +1,39 @@
 # Device and validation matrix
 
-This file separates public capability claims from tests performed on the actual target.
+This file separates source/build coverage from tests performed on the actual Mate 9.
 
-| Item | Public / source evidence | Mate 9 status |
-|---|---|---|
-| Model MHA-AL00 | Public device records | Not yet checked by ADB |
-| Kirin 960 | Public device records | Not yet checked by ADB |
-| Mali-G71 / MP8 | Public device records | Not yet confirmed from runtime GPU ID |
-| Bifrost v6 | Mesa architecture documentation classifies G71 as v6 | Expected; verify GPU ID |
-| Job Manager frontend | Bifrost v6 PanVK architecture | Expected; verify via Kbase probe |
-| Android 9 / API 28 | User-reported system and public MHA-AL00 records | Not yet checked by ADB |
-| /dev/mali0 | Expected Android Kbase node | Unknown |
-| Kbase UAPI | No trustworthy public value for this handset | Unknown |
-| Kbase open from ADB shell | Read-only diagnostic script | Pending |
-| Kbase open from app UID | Requires diagnostic APK | Pending |
-| PanVK ICD load | No Mate 9 test | Pending |
-| Vulkan physical-device enumeration | No Mate 9 test | Pending |
-| Offscreen rendering/readback | No Mate 9 test | Pending |
-| Android surface presentation | No Mate 9 test | Pending |
-| Direct PanVK ICD load | Isolated app process | Pending |
-| Instance/device enumeration | Direct ICD entrypoints | Pending |
-| GPU compute shader and exact buffer readback | 1x1x1 dispatch -> 0x12345678 | Pending |
-| Offscreen triangle pixel readback | RGBA8 render target and expected pixels | Planned |
-| Android surface/swapchain | Bounded frame presentation and resize | Planned |
-| Synchronization and stability | Fences, queue idle, bounded repeated submits | Planned |
-| DXVK / game runtime | Out of scope until Vulkan gates pass | Pending |
+| Item | Test method | Code state | Mate 9 result |
+|---|---|---|---|
+| Model MHA-AL00 / Kirin 960 | Android Build properties | Implemented | Pending |
+| Android 9 / API 28 / arm64 | Android Build properties | Implemented | Pending |
+| Mali GPU identity | Kbase GPU property product ID and revisions | Implemented | Pending |
+| Kbase node access | APK UID O_RDONLY / O_RDWR open/close | Implemented | Pending |
+| Kbase JM UAPI version | Documented VERSION_CHECK | Implemented | Pending |
+| Kbase context query setup | Documented SET_FLAGS | Implemented | Pending |
+| Kbase GPU property response | Documented GET_GPUPROPS and parser | Implemented | Pending |
+| PanVK import | ELF64/AArch64 check and SHA-256 | Implemented | Pending |
+| PanVK ICD load | Private-process dlopen and ICD symbols | Implemented | Pending |
+| Vulkan device enumeration | Direct ICD entrypoints | Implemented | Pending |
+| Vulkan memory/queue/features/extensions | Physical-device queries | Implemented | Pending |
+| Compute pipeline | SPIR-V 1x1x1 dispatch x10 | Implemented | Pending |
+| Compute output | Buffer readback equals 0x12345678 | Implemented | Pending |
+| Offscreen triangle | 32x32 RGBA8 render target and pipeline | Implemented | Pending |
+| Offscreen pixel check | Center + background pixel readback | Implemented | Pending |
+| Android surface/swapchain | App Surface, bounded frames, resize/recreate | Planned | Pending |
+| Synchronization soak | Fences/semaphores/queue idle | Planned | Pending |
+| Stability/performance | Bounded repeats, memory and timing | Planned | Pending |
+| DXVK / game runtime | Supplemental only after Vulkan gates | Planned | Not started |
 
 ## Meaning of results
 
+- **Implemented:** code exists in the APK source; it has not necessarily passed on the handset.
+- **Pending:** no on-device result has been supplied.
 - **Builds:** compilation completed; says nothing about runtime loading.
-- **Loads:** Android linker accepted the library in the target process.
-- **Enumerates:** ICD returned a Vulkan physical device.
-- **Renders:** deterministic graphics/compute workload completed and readback matched.
-- **Presents:** a surface/swapchain rendered correctly.
-- **Runs a game:** an identified game completed a repeatable workload with logs.
+- **Loads:** Android linker accepted the specific imported driver in the target process.
+- **Enumerates:** the imported ICD returned a Vulkan physical device.
+- **Computes:** deterministic shader wrote the exact value.
+- **Renders offscreen:** graphics readback matched expected pixels.
+- **Presents:** a surface/swapchain rendered correctly on the app surface.
+- **Runs a game:** supplemental real-world compatibility only.
 
 A pass at one level must not be reported as a pass at a later level.
