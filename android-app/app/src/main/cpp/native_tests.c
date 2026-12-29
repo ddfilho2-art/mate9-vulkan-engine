@@ -800,14 +800,15 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     center = pixel_bytes
             + ((size_t)(actual_desc.height / 2u) * actual_desc.stride
                + actual_desc.width / 2u) * 4u;
-    int pixel_match = center[0] == 26 && center[1] == 204
-            && center[2] == 51 && center[3] == 255;
+    uint8_t actual_rgba[4] = {center[0], center[1], center[2], center[3]};
+    int pixel_match = actual_rgba[0] == 26 && actual_rgba[1] == 204
+            && actual_rgba[2] == 51 && actual_rgba[3] == 255;
     unlock_fence = -1;
     ahb_result = AHardwareBuffer_unlock(ahb, &unlock_fence);
     if (unlock_fence >= 0) close(unlock_fence);
     if (ahb_result != 0 || !pixel_match) {
         reportf("FAIL: AHB CPU readback: unlock=%d RGBA=(%u,%u,%u,%u).\n",
-                ahb_result, center[0], center[1], center[2], center[3]);
+                ahb_result, actual_rgba[0], actual_rgba[1], actual_rgba[2], actual_rgba[3]);
         goto ahb_probe_cleanup;
     }
     reportf("PASS: AHB CPU write/readback matched RGBA=(26,204,51,255).\n");
@@ -917,13 +918,11 @@ ahb_probe_cleanup:
     if (device_created && destroy_device) destroy_device(device, NULL);
     if (instance != VK_NULL_HANDLE) destroy_instance(instance, NULL);
     if (ahb != NULL) AHardwareBuffer_release(ahb);
+ahb_probe_close_library:
     if (library != NULL) {
         append_mesa_log_tail(mesa_log_path);
         dlclose(library);
-    }
-ahb_probe_close_library:
-    if (library != NULL) {
-        /* The cleanup path above may already have closed the ICD. */
+        library = NULL;
     }
     if (mesa_log_path[0]) {
         unsetenv("MESA_LOG_FILE");
