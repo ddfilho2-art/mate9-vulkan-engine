@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "target": {
+    "device": "Huawei Mate 9 MHA-AL00",
+    "soc": "HiSilicon Kirin 960",
+    "gpu": "ARM Mali-G71 MP8",
+    "mesaArchitecture": "Bifrost v6",
+    "frontend": "Job Manager (JM)",
+    "androidApiTarget": 28,
+    "abi": "arm64-v8a"
+  },
+  "primaryDriverCandidate": {
+    "repository": "https://github.com/JimVulkan/mali-panvk",
+    "commit": "f43437501d8cd8c0733327adaf87d818d86ce64b",
+    "mesaLine": "27.0.0-devel",
+    "status": "candidate; G71 listed but not in the upstream tested-device list",
+    "selectionDate": "2026-12-29"
+  },
+  "secondaryReferences": [
+    {
+      "repository": "https://github.com/zenithblue-oss/panvk-kbase-android",
+      "commit": "74878b127b3bfddaae68a6dc79d028208934a5ea",
+      "role": "Kbase profile, test and Android packaging reference"
+    },
+    {
+      "repository": "https://github.com/zenithblue-oss/panplay",
+      "role": "Android 9 app/runtime integration reference; minSdk 28"
+    }
+  ],
+  "constraints": [
+    "Do not infer Kbase UAPI from GPU marketing name.",
+    "Do not assume an APK minSdk proves native driver compatibility.",
+    "Do not replace the system Vulkan/EGL driver.",
+    "Do not require root, bootloader unlock, SELinux changes or chmod."
+  ]
+}
