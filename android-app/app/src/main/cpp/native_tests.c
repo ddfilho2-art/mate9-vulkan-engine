@@ -819,15 +819,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     }
     vk_result = enumerate_device_extensions(physicals[0], NULL, &extension_count, extensions);
     int ahb_extension_found = 0;
-    int drm_modifier_extension_found = 0;
     if (vk_result == VK_SUCCESS) {
         for (uint32_t i = 0; i < extension_count; i++) {
             if (strcmp(extensions[i].extensionName,
                     VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0) {
                 ahb_extension_found = 1;
-            } else if (strcmp(extensions[i].extensionName,
-                    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) == 0) {
-                drm_modifier_extension_found = 1;
             }
         }
     }
@@ -865,11 +861,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     const char *enabled_extensions[] = {
         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
         VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
-        VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
     };
-    uint32_t enabled_extension_count = drm_modifier_extension_found ? 3u : 2u;
-    reportf("DRM modifier introspection extension: %s.\\n",
-            drm_modifier_extension_found ? "available and enabled" : "not advertised");
     float queue_priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -881,7 +873,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = enabled_extension_count,
+        .enabledExtensionCount = 2,
         .ppEnabledExtensionNames = enabled_extensions,
     };
     vk_result = create_device(physicals[0], &device_info, NULL, &device);
@@ -1191,48 +1183,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
     reportf("PASS: AHB-backed VkImage memory bound successfully.\n");
-    if (drm_modifier_extension_found) {
-        PFN_vkGetImageDrmFormatModifierPropertiesEXT get_modifier_properties =
-                (PFN_vkGetImageDrmFormatModifierPropertiesEXT)get_device_proc_addr(
-                        device, "vkGetImageDrmFormatModifierPropertiesEXT");
-        if (get_modifier_properties) {
-            VkImageDrmFormatModifierPropertiesEXT modifier_properties = {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
-            };
-            VkResult modifier_result = get_modifier_properties(
-                    device, image, &modifier_properties);
-            if (modifier_result == VK_SUCCESS) {
-                reportf("PanVK imported DRM modifier=0x%llx.\n",
-                        (unsigned long long)modifier_properties.drmFormatModifier);
-                PFN_vkGetImageSubresourceLayout get_subresource_layout =
-                        (PFN_vkGetImageSubresourceLayout)get_device_proc_addr(
-                                device, "vkGetImageSubresourceLayout");
-                if (get_subresource_layout) {
-                    VkImageSubresource subresource = {
-                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                        .mipLevel = 0,
-                        .arrayLayer = 0,
-                    };
-                    VkSubresourceLayout subresource_layout;
-                    memset(&subresource_layout, 0, sizeof(subresource_layout));
-                    get_subresource_layout(device, image, &subresource, &subresource_layout);
-                    reportf("PanVK imported image layout: offset=%llu size=%llu rowPitch=%llu arrayPitch=%llu depthPitch=%llu.\n",
-                            (unsigned long long)subresource_layout.offset,
-                            (unsigned long long)subresource_layout.size,
-                            (unsigned long long)subresource_layout.rowPitch,
-                            (unsigned long long)subresource_layout.arrayPitch,
-                            (unsigned long long)subresource_layout.depthPitch);
-                } else {
-                    reportf("INFO: vkGetImageSubresourceLayout entrypoint unavailable.\n");
-                }
-            } else {
-                reportf("WARN: vkGetImageDrmFormatModifierPropertiesEXT returned %s (%d).\n",
-                        vk_result_name(modifier_result), modifier_result);
-            }
-        } else {
-            reportf("WARN: DRM modifier query entrypoint unavailable.\n");
-        }
-    }
     if (!run_ahb_gpu_write_readback(device, get_device_proc_addr, image, ahb, &actual_desc, queue_family)) {
         reportf("AHB GPU WRITE/CPU READBACK RESULT: FAIL\n");
         goto ahb_probe_cleanup;

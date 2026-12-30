@@ -6,7 +6,7 @@ This round changes only the diagnostic APK; it does not replace the known-good P
 
 - Adds a control that executes the same `vkCmdClearColorImage` meta path on an ordinary PanVK-owned RGBA8 image, then copies the pixels back and checks five magenta sample positions. It has no Android external-memory import or FOREIGN queue-family ownership.
 - Queries `VkAndroidHardwareBufferUsageANDROID` through `vkGetPhysicalDeviceImageFormatProperties2` for the exact external RGBA8 image format/usage and AHB handle type before allocating the buffer. Allocation uses the returned GPU/vendor flags plus CPU read/write; the actual Android descriptor is checked against the queried flags.
-- Enables the DRM format modifier extension when advertised and records the imported DRM modifier and subresource layout when the driver permits it.
+- Avoids querying DRM modifier properties or subresource layout on the app-created OPTIMAL-tiling image, because those queries are restricted to images created with DRM modifier tiling. Instead, it logs the AHB descriptor stride, native-handle FD sizes and raw integer payload for offline layout decoding.
 - Optionally inspects the AHB native handle through a dynamically resolved VNDK accessor, logging FD count/sizes, the largest-FD fallback candidate and integer payload. It adds no new private link-time dependency.
 - AHB diagnostics use `PANVK_DEBUG=startup,trace,dump` and a larger log capture. AHB PASS classification rejects Mesa/Kbase incomplete-submission messages even when the fence wait reports success.
 - The normal-image clear result is reported independently. A clear-path error does not suppress the second compute/offscreen initialization cycle or the AHB cycles.
