@@ -588,6 +588,14 @@ public final class MainActivity extends Activity {
                 int ahbBlobPassed = 0;
                 int ahbBlobFailed = 0;
                 int ahbBlobBlocked = 0;
+                int ahbBlobGpuWriteStagePass = 0;
+                int ahbBlobGpuWriteStageFail = 0;
+                int ahbBlobDirectCpuPass = 0;
+                int ahbBlobDirectCpuFail = 0;
+                int ahbBlobCpuPreflightPass = 0;
+                int ahbBlobCpuPreflightFail = 0;
+                int ahbBlobGpuReadPass = 0;
+                int ahbBlobGpuReadFail = 0;
                 int ahbCpuLockPassed = 0;
                 int ahbCpuLockFailed = 0;
                 final int ahbCycles = 3;
@@ -601,6 +609,14 @@ public final class MainActivity extends Activity {
                         ahbBlobPassed += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: PASS");
                         ahbBlobFailed += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: FAIL");
                         ahbBlobBlocked += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: BLOCKED");
+                        ahbBlobGpuWriteStagePass += countOccurrences(ahbResult, "AHB BLOB GPU fill -> Vulkan staging: PASS");
+                        ahbBlobGpuWriteStageFail += countOccurrences(ahbResult, "AHB BLOB GPU fill -> Vulkan staging: FAIL");
+                        ahbBlobDirectCpuPass += countOccurrences(ahbResult, "AHB BLOB GPU WRITE -> AHB CPU READBACK: PASS");
+                        ahbBlobDirectCpuFail += countOccurrences(ahbResult, "AHB BLOB GPU WRITE -> AHB CPU READBACK: FAIL");
+                        ahbBlobCpuPreflightPass += countOccurrences(ahbResult, "AHB BLOB CPU WRITE -> CPU READ PREFLIGHT: PASS");
+                        ahbBlobCpuPreflightFail += countOccurrences(ahbResult, "AHB BLOB CPU WRITE -> CPU READ PREFLIGHT: FAIL");
+                        ahbBlobGpuReadPass += countOccurrences(ahbResult, "AHB BLOB CPU WRITE -> GPU COPY -> CPU READBACK: PASS");
+                        ahbBlobGpuReadFail += countOccurrences(ahbResult, "AHB BLOB CPU WRITE -> GPU COPY -> CPU READBACK: FAIL");
                         if (ahbResult.contains("AHB GPU WRITE/AHB-CPU READBACK RESULT: PASS")) {
                             ahbCpuLockPassed++;
                         } else if (ahbResult.contains("AHB GPU WRITE/AHB-CPU READBACK RESULT: FAIL")) {
@@ -637,9 +653,18 @@ public final class MainActivity extends Activity {
                         .append(" failed. This is independent from Vulkan staging readback.\n");
                 tests.append("VALID AHB BLOB / GPU_DATA_BUFFER BATTERY: ").append(ahbBlobPassed)
                         .append(" passed; ").append(ahbBlobFailed).append(" failed; ")
-                        .append(ahbBlobBlocked).append(" blocked across ")
-                        .append(ahbCycles * 3).append(" allocations (64 KiB, 256 KiB, 1 MiB per cycle).\n");
-                tests.append("BLOB tests use VK_ANDROID_external_memory_android_hardware_buffer; the prior raw DMA-BUF/RGBA-as-buffer experiment has been removed.\n");
+                        .append(ahbBlobBlocked).append(" blocked across ").append(ahbCycles * 3)
+                        .append(" independent test cases / ").append(ahbCycles * 6)
+                        .append(" AHardwareBuffer allocations (64 KiB, 256 KiB, 1 MiB per cycle; separate GPU-write and GPU-read buffers).\n");
+                tests.append("BLOB GPU write -> Vulkan staging: ").append(ahbBlobGpuWriteStagePass)
+                        .append(" pass / ").append(ahbBlobGpuWriteStageFail).append(" fail.\n");
+                tests.append("BLOB GPU write -> direct AHB CPU mapping: ").append(ahbBlobDirectCpuPass)
+                        .append(" pass / ").append(ahbBlobDirectCpuFail).append(" fail.\n");
+                tests.append("BLOB CPU pattern preflight readback: ").append(ahbBlobCpuPreflightPass)
+                        .append(" pass / ").append(ahbBlobCpuPreflightFail).append(" fail.\n");
+                tests.append("BLOB CPU write -> GPU copy -> Vulkan staging: ").append(ahbBlobGpuReadPass)
+                        .append(" pass / ").append(ahbBlobGpuReadFail).append(" fail.\n");
+                tests.append("BLOB tests use VK_ANDROID_external_memory_android_hardware_buffer; raw DMA-BUF import of an RGBA image as VkBuffer is no longer used.\n");
                 long stabilityElapsedMs = (System.nanoTime() - stabilityStartNanos) / 1000000L;
                 long pssAfterKb = android.os.Debug.getPss();
                 long nativeHeapAfterBytes = android.os.Debug.getNativeHeapAllocatedSize();
