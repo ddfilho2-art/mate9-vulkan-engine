@@ -2,17 +2,20 @@
 
 The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled. Testing is performed by the APK itself, not by games or emulators.
 
-## Latest device evidence — 2026-12-29
+## Latest device evidence — 2026-12-29 (21:57, -03:00)
 
-Device: Huawei Mate 9 MHA-AL00, Kirin 960 / Mali-G71 MC8, Android 9 / API 28, APK UID 10205. Candidate ICD SHA-256: `30c5c5df37c14125bd790515af83ff5710db7a12a6f18f32ed1c8e71cb3b2b22`.
+Device: Huawei Mate 9 MHA-AL00, Kirin 960 / Mali-G71 MC8, Android 9 / API 28, app UID 10208. Candidate ICD SHA-256: `30c5c5df37c14125bd790515af83ff5710db7a12a6f18f32ed1c8e71cb3b2b22`.
 
 - **Kbase / GPU identity: PASS.** JM UAPI 11.10 and GET_GPUPROPS succeeded; product ID `0x60a0`, raw GPU ID `0x60a00002`, shader/core mask `0xff`.
 - **Direct ICD / device creation: PASS.** PanVK identifies `PanVK-G71 MC8`, creates a Vulkan 1.3.370 instance/device and compute queue.
 - **Compute / offscreen graphics: PASS.** Two initialization/cleanup cycles each completed 300/300 compute fence submissions and 100/100 offscreen draws; exact compute readback and expected RGBA pixels matched.
-- **Android Surface CPU-copy bridge: INCOMPLETE.** One 300/300 presentation run passed. A subsequent presentation on the same app Surface stopped at frame 180: `ANativeWindow_unlockAndPost` returned `-22` (`EINVAL`) after 179 successful posts. This is a BufferQueue/Surface presentation failure, not a failed PanVK compute or offscreen-render test.
-- **WSI / real Vulkan swapchain: NOT TESTED.** The CPU-copy bridge does not implement `VkSwapchainKHR`.
+- **Android AHardwareBuffer allocation/import/bind: PASS.** The APK allocated a 64x64, one-layer RGBA8 AHB with stride 64 and usage `0x322`; CPU write/readback matched `(26,204,51,255)`. PanVK returned allocationSize 16384 and memoryTypeBits `0x3`, created an external RGBA8 VkImage, imported the AHB with a dedicated allocation, and `vkBindImageMemory` returned success. The report contains two identical successful AHB probe sections. This proves allocation/import/bind, not GPU execution against the imported image.
+- **AHB gralloc-layout caveat:** Mesa logged `ARM gralloc: unknown handle layout (2 fds, 61 ints, magic at 2, request format 0x1 stride 64); taken as linear`. This fallback is not an independent proof of the Huawei buffer's physical layout. The next gate must have PanVK write a known pattern into the imported AHB and verify it through CPU lock/readback, after explicit queue-family ownership and synchronization. Also query `VkAndroidHardwareBufferFormatPropertiesANDROID` and validate the returned Vulkan format/features before image use.
+- **AHB image memory requirements observation:** `vkGetImageMemoryRequirements` reported size 0, alignment 4096, reqBits `0x7`; the test selected the intersection with AHB memoryTypeBits (`0x3`) and allocated using the AHB-reported allocationSize. Record this for follow-up; do not substitute this zero for the AHB allocationSize.
+- **Android Surface CPU-copy bridge: INTERMITTENT / INCOMPLETE.** A run in the preceding 21:49 report posted 300/300 buffers, but a second run on the same screen failed on frame 208: `ANativeWindow_unlockAndPost` returned `-22` (`EINVAL`) after 207 posts, and Java subsequently reported the Surface invalid with the lifecycle callback marking it destroyed. This is a Surface/BufferQueue lifecycle failure, not a PanVK compute or offscreen-render failure. A Surface-destruction cancellation/join path is still required.
+- **WSI / real Vulkan swapchain: NOT TESTED.** Neither the CPU-copy bridge nor the AHB import/bind probe implements `VkSwapchainKHR`.
 
-The follow-up probe avoids calling `ANativeWindow_setBuffersGeometry` when the Surface is already `WINDOW_FORMAT_RGBA_8888`, serializes native test invocations, records Surface create/change/destroy events, and captures dimensions/format/progress at a failed post. This is a targeted hypothesis test: repeated geometry renegotiation may be invalidating or disturbing the vendor BufferQueue, but only a new device run can confirm or reject that hypothesis.
+The AHB probe was run in the side-by-side package `com.ddfilho2.mate9vulkan.surfaceprobe.scrollfix`; the original app and its private imported ICD were not removed.
 
 Mesa log warnings remain: `MEM_EXEC_INIT failed (err=25)` uses the driver's SAME_VA fallback; PanVK says it is not well-tested on v6; and no gralloc hardware module is detected. These have not prevented the observed compute/offscreen tests, but native gralloc/WSI remains an independent task.
 
@@ -99,7 +102,22 @@ Probe sequence:
 
 **Pass criteria:** Android allocation and CPU readback pass; PanVK reports nonzero allocation size and memory type bits; external VkImage creation, AHB memory import, and bind all pass. This is still not Android Surface WSI and does not submit a graphics command to the imported image.
 
-**Device status:** PENDING handset run. APK source/build commit currently includes a successful native compile at `ee15c09`; final synchronized build commit is `037107c` and its Actions run is in progress.
+### Gate 5B-2 — GPU write into imported AHardwareBuffer
+
+Before implementing WSI, prove that the GPU and CPU observe the same contents of the imported AHB.
+
+Required sequence:
+- Chain `VkAndroidHardwareBufferFormatPropertiesANDROID` into `vkGetAndroidHardwareBufferPropertiesANDROID`; record the Vulkan format, externalFormat and formatFeatures. Check the image format/usage combination rather than assuming it from the Android numeric format alone.
+- Allocate a fresh AHB with GPU color-output and CPU read usage, create a matching external `VkImage`, import it with a dedicated allocation, and bind it.
+- Record the memory requirement result, AHB allocationSize, memoryTypeBits and selected intersection. Continue to use the AHB-reported allocationSize for import allocation.
+- Acquire ownership from `VK_QUEUE_FAMILY_FOREIGN_EXT` to the PanVK graphics queue, execute a deterministic GPU clear/render into the imported image, then release ownership back to FOREIGN.
+- Wait for GPU completion before CPU-locking the AHB. Read back selected pixels and compare exact/toleranced RGBA values; unlock cleanly.
+- Run several repetitions and capture any device-lost, queue, fence, format, layout, or CPU-lock errors.
+
+**Pass criteria:** the known GPU-written pattern is visible through AHardwareBuffer CPU readback in repeated runs, with explicit ownership transfer and synchronization. A successful bind alone is not sufficient. This gate still does not prove presentation to an Android Surface or a Vulkan swapchain.
+
+
+**Device status — PASS (2026-12-29 21:57, -03:00):** the Mate 9 app UID 10208 completed the allocation, CPU read/write, PanVK properties query, external VkImage creation, dedicated AHB import, and image-memory bind. The consolidated report contains two successful AHB probe sections. A caveat remains: Mesa's ARM gralloc fallback did not recognize the Huawei native-handle layout and assumed linear. The next gate must prove actual GPU access by writing a known pattern into the imported image and checking CPU readback. No rendering command was submitted to the imported image in this gate.
 
 
 Do not merge WSI code into the known-good offscreen branch until it is independently built and tested. Make a separate experimental branch and keep the validated ICD artifact pinned.
