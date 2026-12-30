@@ -21,7 +21,7 @@
 #include "offscreen_vert_spv.h"
 #include "offscreen_frag_spv.h"
 
-#define REPORT_CAPACITY (512 * 1024)
+#define REPORT_CAPACITY (1024 * 1024)
 
 typedef PFN_vkVoidFunction (VKAPI_PTR *PFN_vkIcdGetInstanceProcAddr)(VkInstance, const char *);
 typedef VkResult (VKAPI_PTR *PFN_vkIcdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -799,7 +799,7 @@ run_ahb_blob_buffer_case(
         PFN_vkGetPhysicalDeviceExternalBufferProperties get_external_buffer_properties,
         PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
         VkPhysicalDevice physical, uint32_t queue_family, void *icd_library,
-        uint32_t byte_size, uint32_t case_index)
+        const char *mesa_log_path, uint32_t byte_size, uint32_t case_index)
 {
     reportf("\n--- AHB BLOB GPU BUFFER CASE %u: %u bytes ---\n",case_index,byte_size);
     if(!create_device_fn || !get_device_proc_addr || !get_external_buffer_properties
@@ -1509,6 +1509,11 @@ done:
     if(device!=VK_NULL_HANDLE && destroy_device) destroy_device(device,NULL);
     if(gpu_read_ahb) AHardwareBuffer_release(gpu_read_ahb);
     AHardwareBuffer_release(ahb);
+    if(mesa_log_path && mesa_log_path[0]) {
+        reportf("\nMESA LOG SNAPSHOT: after AHB BLOB case %u (%u bytes).\n",
+                case_index,byte_size);
+        append_mesa_log_tail(mesa_log_path);
+    }
 
     int passed=gpu_write_pass && gpu_read_pass;
     if(passed) {
@@ -1530,7 +1535,8 @@ run_ahb_blob_buffer_battery(
         PFN_vkGetDeviceProcAddr get_device_proc_addr,
         PFN_vkGetPhysicalDeviceExternalBufferProperties get_external_buffer_properties,
         PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
-        VkPhysicalDevice physical, uint32_t queue_family, void *icd_library)
+        VkPhysicalDevice physical, uint32_t queue_family, void *icd_library,
+        const char *mesa_log_path)
 {
     const uint32_t sizes[]={64u*1024u,256u*1024u,1024u*1024u};
     uint32_t passed=0,failed=0,blocked=0;
@@ -1541,7 +1547,7 @@ run_ahb_blob_buffer_battery(
     for(uint32_t i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++) {
         int result=run_ahb_blob_buffer_case(create_device_fn,get_device_proc_addr,
                 get_external_buffer_properties,get_memory_properties,
-                physical,queue_family,icd_library,sizes[i],i+1);
+                physical,queue_family,icd_library,mesa_log_path,sizes[i],i+1);
         if(result>0) passed++;
         else if(result==0) blocked++;
         else failed++;
@@ -2397,8 +2403,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties =
             (PFN_vkGetPhysicalDeviceMemoryProperties)icd_gipa(
                     instance, "vkGetPhysicalDeviceMemoryProperties");
-    if (!run_ahb_gpu_write_readback(device, get_device_proc_addr, physicals[0],
-            get_memory_properties, image, ahb, &actual_desc, queue_family)) {
+    int ahb_image_gpu_ok=run_ahb_gpu_write_readback(device, get_device_proc_addr, physicals[0],
+            get_memory_properties, image, ahb, &actual_desc, queue_family);
+    reportf("\nMESA LOG SNAPSHOT: after AHB RGBA image GPU readback.\n");
+    append_mesa_log_tail(mesa_log_path);
+    if (!ahb_image_gpu_ok) {
         reportf("AHB IMPORT + GPU ACCESS PROBE RESULT: FAIL (independent Vulkan staging readback did not match).\n");
         goto ahb_probe_cleanup;
     }
@@ -2427,7 +2436,7 @@ ahb_probe_cleanup:
                         instance, "vkGetPhysicalDeviceMemoryProperties");
         run_ahb_blob_buffer_battery(
                 create_device, get_device_proc_addr, get_external_buffer_properties,
-                get_memory_properties, physicals[0], queue_family, library);
+                get_memory_properties, physicals[0], queue_family, library, mesa_log_path);
     }
     if (instance != VK_NULL_HANDLE && destroy_instance) destroy_instance(instance, NULL);
     if (ahb != NULL) AHardwareBuffer_release(ahb);
