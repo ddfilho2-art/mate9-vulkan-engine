@@ -12,7 +12,9 @@ This round changes only the diagnostic APK; it does not replace the known-good P
 - The normal-image clear result is reported independently. A clear-path error does not suppress the second compute/offscreen initialization cycle or the AHB cycles.
 - New package: `com.ddfilho2.mate9vulkan.surfaceprobe.round2`, app label `Mate 9 Vulkan - Diagnóstico 2`. It installs alongside the existing fullsuite APK; its private storage is separate, so the pinned ICD must be imported into this app once.
 
-**Status:** source changes are prepared for build validation. No handset execution or AHB GPU-access fix is claimed until the new TXT report is inspected.
+**Build validation — PASS.** Final source commit: `f0ec422cb957a9419706ca12b88f83c05e982003`. GitHub Actions run 185 / job 163324119342 completed successfully (`BUILD SUCCESSFUL`). APK package: `com.ddfilho2.mate9vulkan.surfaceprobe.round2`; app label: `Mate 9 Vulkan - Diagnóstico 2`. APK size: 314,850 bytes. APK SHA-256: `8756e4131e38ab1c1af570b0deba549cc84d6e32795bfec68dbd5223cb60614f`. Workflow artifact ID: `18248006493`. Archive and APK ZIP integrity checks passed; embedded `libmate9vk.so` is ELF64/AArch64 for Android API 28, NDK r29, with Kbase, AHB and PanVK JNI entrypoints.
+
+**Handset validation — PENDING.** This is a diagnostic build, not an AHB GPU-access fix. Keep Gate 5B-2 in FAIL until the new TXT report demonstrates the ordinary-image clear result, the queried-vs-actual AHB usage, the native-handle FD metadata and repeated GPU-write/readback evidence.
 
 The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled. Testing is performed by the APK itself, not by games or emulators.
 
