@@ -20,7 +20,7 @@
 #include "offscreen_vert_spv.h"
 #include "offscreen_frag_spv.h"
 
-#define REPORT_CAPACITY 32768
+#define REPORT_CAPACITY 65536
 
 typedef PFN_vkVoidFunction (VKAPI_PTR *PFN_vkIcdGetInstanceProcAddr)(VkInstance, const char *);
 typedef VkResult (VKAPI_PTR *PFN_vkIcdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -63,7 +63,7 @@ static void append_mesa_log_tail(const char *path) {
         return;
     }
 
-    const long max_tail = 12L * 1024L;
+    const long max_tail = 24L * 1024L;
     long start = file_size > max_tail ? file_size - max_tail : 0;
     if (fseek(file, start, SEEK_SET) != 0) {
         reportf("MESA driver log: could not seek to log tail.\n");
@@ -74,7 +74,7 @@ static void append_mesa_log_tail(const char *path) {
     reportf("\n============================================================\n");
     reportf("MESA / PANVK INTERNAL DRIVER LOG (last %ld bytes)\n", file_size - start);
     reportf("============================================================\n");
-    if (start > 0) reportf("[Earlier log lines omitted; report contains final 12 KiB.]\n");
+    if (start > 0) reportf("[Earlier log lines omitted; report contains final 24 KiB.]\n");
 
     char line[512];
     while (fgets(line, sizeof(line), file) != NULL) {
@@ -337,6 +337,7 @@ static int run_ahb_gpu_write_readback(VkDevice device, PFN_vkGetDeviceProcAddr g
         if(vr!=VK_SUCCESS){reportf("FAIL: AHB queue submit cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
         vr=wait_fence(device,1,&fence,VK_TRUE,10000000000ULL);
         if(vr!=VK_SUCCESS){reportf("FAIL: AHB GPU fence cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
+        reportf("INFO: Vulkan fence wait returned success for AHB clear %u; verify Kbase completion in Mesa trace because this PanVK revision may signal synchronization after an incomplete submission.\n", n+1);
         void *cpu=NULL;
         int ar=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,NULL,&cpu);
         if(ar||!cpu){reportf("FAIL: AHB CPU read lock cycle %u returned %d.\n",n+1,ar);goto done;}
@@ -360,6 +361,76 @@ done:
     if(fence!=VK_NULL_HANDLE)destroy_fence(device,fence,NULL);
     if(pool!=VK_NULL_HANDLE)destroy_pool(device,pool,NULL);
     return ok;
+}
+
+
+/* Optional VNDK introspection: no new link-time libnativewindow dependency.
+ * The native handle and its FDs are borrowed from AHardwareBuffer. */
+static void
+report_ahb_native_handle_layout(void *icd_library, AHardwareBuffer *ahb)
+{
+    typedef const void *(*PFN_get_ahb_native_handle)(const AHardwareBuffer *);
+    struct native_handle_view {
+        int version;
+        int numFds;
+        int numInts;
+        int data[];
+    };
+    PFN_get_ahb_native_handle get_handle =
+            (PFN_get_ahb_native_handle)dlsym(icd_library, "AHardwareBuffer_getNativeHandle");
+    if (!get_handle)
+        get_handle = (PFN_get_ahb_native_handle)dlsym(RTLD_DEFAULT, "AHardwareBuffer_getNativeHandle");
+    if (!get_handle) {
+        reportf("INFO: AHardwareBuffer_getNativeHandle is not visible in this linker namespace; native-handle details unavailable.\n");
+        return;
+    }
+    const struct native_handle_view *handle =
+            (const struct native_handle_view *)get_handle(ahb);
+    if (!handle) {
+        reportf("WARN: AHardwareBuffer_getNativeHandle returned NULL.\n");
+        return;
+    }
+    if (handle->numFds < 0 || handle->numFds > 16 ||
+            handle->numInts < 0 || handle->numInts > 128) {
+        reportf("WARN: native_handle dimensions rejected (fds=%d ints=%d).\n",
+                handle->numFds, handle->numInts);
+        return;
+    }
+    reportf("AHB native_handle: version=%d numFds=%d numInts=%d.\n",
+            handle->version, handle->numFds, handle->numInts);
+    off_t largest_size = -1;
+    int largest_index = -1;
+    for (int i = 0; i < handle->numFds; i++) {
+        int fd = handle->data[i];
+        if (fd < 0) {
+            reportf("AHB native_handle fd[%d] is invalid (%d).\n", i, fd);
+            continue;
+        }
+        off_t saved = lseek(fd, 0, SEEK_CUR);
+        errno = 0;
+        off_t size = lseek(fd, 0, SEEK_END);
+        int seek_error = errno;
+        if (saved >= 0)
+            (void)lseek(fd, saved, SEEK_SET);
+        else
+            (void)lseek(fd, 0, SEEK_SET);
+        reportf("AHB native_handle fd[%d]=%d size=%lld lseek_errno=%d.\n",
+                i, fd, (long long)size, seek_error);
+        if (size > largest_size) {
+            largest_size = size;
+            largest_index = i;
+        }
+    }
+    if (largest_index >= 0)
+        reportf("AHB largest-FD fallback candidate: index=%d size=%lld (Mesa ARM fallback selects the largest buffer FD when it cannot parse the layout).\n",
+                largest_index, (long long)largest_size);
+    reportf("AHB native_handle integer payload (%d ints):", handle->numInts);
+    for (int i = 0; i < handle->numInts; i++) {
+        if ((i % 8) == 0)
+            reportf("\n  [%02d]", i);
+        reportf(" %08x", (unsigned)handle->data[handle->numFds + i]);
+    }
+    reportf("\n");
 }
 
 static void *load_symbol(void *library, const char *name) {
@@ -637,7 +708,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         unlink(mesa_log_path);
         setenv("MESA_LOG_FILE", mesa_log_path, 1);
         setenv("MESA_LOG_LEVEL", "debug", 1);
-        setenv("PANVK_DEBUG", "startup", 1);
+        setenv("PANVK_DEBUG", "startup,trace,dump", 1);
     } else {
         mesa_log_path[0] = '\0';
     }
@@ -748,12 +819,15 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     }
     vk_result = enumerate_device_extensions(physicals[0], NULL, &extension_count, extensions);
     int ahb_extension_found = 0;
+    int drm_modifier_extension_found = 0;
     if (vk_result == VK_SUCCESS) {
         for (uint32_t i = 0; i < extension_count; i++) {
             if (strcmp(extensions[i].extensionName,
                     VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0) {
                 ahb_extension_found = 1;
-                break;
+            } else if (strcmp(extensions[i].extensionName,
+                    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) == 0) {
+                drm_modifier_extension_found = 1;
             }
         }
     }
@@ -791,7 +865,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     const char *enabled_extensions[] = {
         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
         VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+        VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
     };
+    uint32_t enabled_extension_count = drm_modifier_extension_found ? 3u : 2u;
+    reportf("DRM modifier introspection extension: %s.\\n",
+            drm_modifier_extension_found ? "available and enabled" : "not advertised");
     float queue_priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -803,7 +881,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = 2,
+        .enabledExtensionCount = enabled_extension_count,
         .ppEnabledExtensionNames = enabled_extensions,
     };
     vk_result = create_device(physicals[0], &device_info, NULL, &device);
@@ -841,16 +919,102 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
 
+    PFN_vkGetPhysicalDeviceFormatProperties2 get_format_properties2 =
+            (PFN_vkGetPhysicalDeviceFormatProperties2)icd_gipa(
+                    instance, "vkGetPhysicalDeviceFormatProperties2");
+    PFN_vkGetPhysicalDeviceImageFormatProperties2 get_image_format_properties2 =
+            (PFN_vkGetPhysicalDeviceImageFormatProperties2)icd_gipa(
+                    instance, "vkGetPhysicalDeviceImageFormatProperties2");
+    if (!get_format_properties2 || !get_image_format_properties2) {
+        reportf("BLOCKED: Vulkan 1.1 format-properties2 entrypoints are unavailable.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    VkFormatProperties2 rgba8_properties2 = {
+        .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+    };
+    get_format_properties2(physicals[0], VK_FORMAT_R8G8B8A8_UNORM, &rgba8_properties2);
+    VkFormatFeatureFlags required_format_features =
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+            | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
+            | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    VkFormatFeatureFlags actual_format_features =
+            rgba8_properties2.formatProperties.optimalTilingFeatures;
+    reportf("RGBA8 optimal tiling features: 0x%x; required mask=0x%x.\n",
+            actual_format_features, required_format_features);
+    if ((actual_format_features & required_format_features) != required_format_features) {
+        reportf("BLOCKED: RGBA8 optimal tiling lacks one or more required color/transfer features.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    VkPhysicalDeviceExternalImageFormatInfo external_format_info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+    };
+    VkPhysicalDeviceImageFormatInfo2 image_format_info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+        .pNext = &external_format_info,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .type = VK_IMAGE_TYPE_2D,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+               | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+               | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .flags = 0,
+    };
+    VkAndroidHardwareBufferUsageANDROID android_usage = {
+        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_USAGE_ANDROID,
+    };
+    VkExternalImageFormatProperties external_image_properties = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+        .pNext = &android_usage,
+    };
+    VkImageFormatProperties2 image_format_properties = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+        .pNext = &external_image_properties,
+    };
+    vk_result = get_image_format_properties2(
+            physicals[0], &image_format_info, &image_format_properties);
+    if (vk_result != VK_SUCCESS) {
+        reportf("BLOCKED: RGBA8 external AHB image format query returned %s (%d).\n",
+                vk_result_name(vk_result), vk_result);
+        goto ahb_probe_cleanup;
+    }
+    VkExternalMemoryProperties external_memory_properties =
+            external_image_properties.externalMemoryProperties;
+    reportf("AHB recommended Android usage for the queried VkImageCreateInfo=0x%llx.\n",
+            (unsigned long long)android_usage.androidHardwareBufferUsage);
+    if ((android_usage.androidHardwareBufferUsage &
+                AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT) == 0) {
+        reportf("BLOCKED: Vulkan usage query did not return GPU_COLOR_OUTPUT required by COLOR_ATTACHMENT.\n");
+        goto ahb_probe_cleanup;
+    }
+    reportf("AHB external image properties: features=0x%x compatibleHandleTypes=0x%x exportFromImported=0x%x; maxExtent=%ux%u.\n",
+            external_memory_properties.externalMemoryFeatures,
+            external_memory_properties.compatibleHandleTypes,
+            external_memory_properties.exportFromImportedHandleTypes,
+            image_format_properties.imageFormatProperties.maxExtent.width,
+            image_format_properties.imageFormatProperties.maxExtent.height);
+    if ((external_memory_properties.externalMemoryFeatures
+                & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0
+            || (external_memory_properties.compatibleHandleTypes
+                & VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) == 0) {
+        reportf("BLOCKED: RGBA8 optimal image is not reported importable from AHardwareBuffer.\n");
+        goto ahb_probe_cleanup;
+    }
+
     AHardwareBuffer_Desc ahb_desc = {
         .width = 64,
         .height = 64,
         .layers = 1,
         .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-        .usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT
-               | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
+        .usage = android_usage.androidHardwareBufferUsage
                | AHARDWAREBUFFER_USAGE_CPU_READ_RARELY
                | AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,
     };
+    reportf("AHB allocation request: Vulkan usage=0x%llx plus CPU read/write; total usage=0x%llx.\n",
+            (unsigned long long)android_usage.androidHardwareBufferUsage,
+            (unsigned long long)ahb_desc.usage);
     int ahb_result = AHardwareBuffer_allocate(&ahb_desc, &ahb);
     if (ahb_result != 0 || ahb == NULL) {
         reportf("FAIL: AHardwareBuffer_allocate returned %d.\n", ahb_result);
@@ -865,6 +1029,16 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
             actual_desc.width, actual_desc.height, actual_desc.layers,
             actual_desc.format, actual_desc.stride,
             (unsigned long long)actual_desc.usage);
+    uint64_t missing_usage = android_usage.androidHardwareBufferUsage & ~actual_desc.usage;
+    reportf("AHB usage verification: required=0x%llx actual=0x%llx missing=0x%llx.\n",
+            (unsigned long long)android_usage.androidHardwareBufferUsage,
+            (unsigned long long)actual_desc.usage,
+            (unsigned long long)missing_usage);
+    report_ahb_native_handle_layout(library, ahb);
+    if (missing_usage != 0) {
+        reportf("BLOCKED: allocated AHardwareBuffer omitted Vulkan-recommended usage flags.\n");
+        goto ahb_probe_cleanup;
+    }
     if (actual_desc.width != 64 || actual_desc.height != 64
             || actual_desc.layers != 1
             || actual_desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
@@ -940,78 +1114,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
 
-    PFN_vkGetPhysicalDeviceFormatProperties2 get_format_properties2 =
-            (PFN_vkGetPhysicalDeviceFormatProperties2)icd_gipa(
-                    instance, "vkGetPhysicalDeviceFormatProperties2");
-    PFN_vkGetPhysicalDeviceImageFormatProperties2 get_image_format_properties2 =
-            (PFN_vkGetPhysicalDeviceImageFormatProperties2)icd_gipa(
-                    instance, "vkGetPhysicalDeviceImageFormatProperties2");
-    if (!get_format_properties2 || !get_image_format_properties2) {
-        reportf("BLOCKED: Vulkan 1.1 format-properties2 entrypoints are unavailable.\n");
-        goto ahb_probe_cleanup;
-    }
-
-    VkFormatProperties2 rgba8_properties2 = {
-        .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-    };
-    get_format_properties2(physicals[0], VK_FORMAT_R8G8B8A8_UNORM, &rgba8_properties2);
-    VkFormatFeatureFlags required_format_features =
-            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
-            | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
-            | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    VkFormatFeatureFlags actual_format_features =
-            rgba8_properties2.formatProperties.optimalTilingFeatures;
-    reportf("RGBA8 optimal tiling features: 0x%x; required mask=0x%x.\n",
-            actual_format_features, required_format_features);
-    if ((actual_format_features & required_format_features) != required_format_features) {
-        reportf("BLOCKED: RGBA8 optimal tiling lacks one or more required color/transfer features.\n");
-        goto ahb_probe_cleanup;
-    }
-
-    VkPhysicalDeviceExternalImageFormatInfo external_format_info = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
-    };
-    VkPhysicalDeviceImageFormatInfo2 image_format_info = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-        .pNext = &external_format_info,
-        .format = VK_FORMAT_R8G8B8A8_UNORM,
-        .type = VK_IMAGE_TYPE_2D,
-        .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-               | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-               | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        .flags = 0,
-    };
-    VkExternalImageFormatProperties external_image_properties = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
-    };
-    VkImageFormatProperties2 image_format_properties = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
-        .pNext = &external_image_properties,
-    };
-    vk_result = get_image_format_properties2(
-            physicals[0], &image_format_info, &image_format_properties);
-    if (vk_result != VK_SUCCESS) {
-        reportf("BLOCKED: RGBA8 external AHB image format query returned %s (%d).\n",
-                vk_result_name(vk_result), vk_result);
-        goto ahb_probe_cleanup;
-    }
-    VkExternalMemoryProperties external_memory_properties =
-            external_image_properties.externalMemoryProperties;
-    reportf("AHB external image properties: features=0x%x compatibleHandleTypes=0x%x exportFromImported=0x%x; maxExtent=%ux%u.\n",
-            external_memory_properties.externalMemoryFeatures,
-            external_memory_properties.compatibleHandleTypes,
-            external_memory_properties.exportFromImportedHandleTypes,
-            image_format_properties.imageFormatProperties.maxExtent.width,
-            image_format_properties.imageFormatProperties.maxExtent.height);
-    if ((external_memory_properties.externalMemoryFeatures
-                & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0
-            || (external_memory_properties.compatibleHandleTypes
-                & VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) == 0) {
-        reportf("BLOCKED: RGBA8 optimal image is not reported importable from AHardwareBuffer.\n");
-        goto ahb_probe_cleanup;
-    }
     VkExternalMemoryImageCreateInfo external_image = {
         .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
@@ -1089,6 +1191,48 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
     reportf("PASS: AHB-backed VkImage memory bound successfully.\n");
+    if (drm_modifier_extension_found) {
+        PFN_vkGetImageDrmFormatModifierPropertiesEXT get_modifier_properties =
+                (PFN_vkGetImageDrmFormatModifierPropertiesEXT)get_device_proc_addr(
+                        device, "vkGetImageDrmFormatModifierPropertiesEXT");
+        if (get_modifier_properties) {
+            VkImageDrmFormatModifierPropertiesEXT modifier_properties = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+            };
+            VkResult modifier_result = get_modifier_properties(
+                    device, image, &modifier_properties);
+            if (modifier_result == VK_SUCCESS) {
+                reportf("PanVK imported DRM modifier=0x%llx.\n",
+                        (unsigned long long)modifier_properties.drmFormatModifier);
+                PFN_vkGetImageSubresourceLayout get_subresource_layout =
+                        (PFN_vkGetImageSubresourceLayout)get_device_proc_addr(
+                                device, "vkGetImageSubresourceLayout");
+                if (get_subresource_layout) {
+                    VkImageSubresource subresource = {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .mipLevel = 0,
+                        .arrayLayer = 0,
+                    };
+                    VkSubresourceLayout subresource_layout;
+                    memset(&subresource_layout, 0, sizeof(subresource_layout));
+                    get_subresource_layout(device, image, &subresource, &subresource_layout);
+                    reportf("PanVK imported image layout: offset=%llu size=%llu rowPitch=%llu arrayPitch=%llu depthPitch=%llu.\n",
+                            (unsigned long long)subresource_layout.offset,
+                            (unsigned long long)subresource_layout.size,
+                            (unsigned long long)subresource_layout.rowPitch,
+                            (unsigned long long)subresource_layout.arrayPitch,
+                            (unsigned long long)subresource_layout.depthPitch);
+                } else {
+                    reportf("INFO: vkGetImageSubresourceLayout entrypoint unavailable.\n");
+                }
+            } else {
+                reportf("WARN: vkGetImageDrmFormatModifierPropertiesEXT returned %s (%d).\n",
+                        vk_result_name(modifier_result), modifier_result);
+            }
+        } else {
+            reportf("WARN: DRM modifier query entrypoint unavailable.\n");
+        }
+    }
     if (!run_ahb_gpu_write_readback(device, get_device_proc_addr, image, ahb, &actual_desc, queue_family)) {
         reportf("AHB GPU WRITE/CPU READBACK RESULT: FAIL\n");
         goto ahb_probe_cleanup;
@@ -1118,6 +1262,237 @@ ahb_probe_close_library:
 ahb_probe_return:
     (*env)->ReleaseStringUTFChars(env, driver_path, path);
     return (*env)->NewStringUTF(env, report_buffer);
+}
+
+
+static int
+run_normal_image_clear_control(VkDevice device, PFN_vkGetDeviceProcAddr gdpa,
+                               VkQueue queue, uint32_t queue_family, VkImage image,
+                               VkBuffer readback_buffer, VkDeviceMemory readback_memory,
+                               void *readback_mapped, VkMemoryPropertyFlags readback_flags,
+                               uint32_t width, uint32_t height)
+{
+    PFN_vkCreateCommandPool create_pool =
+            (PFN_vkCreateCommandPool)gdpa(device, "vkCreateCommandPool");
+    PFN_vkDestroyCommandPool destroy_pool =
+            (PFN_vkDestroyCommandPool)gdpa(device, "vkDestroyCommandPool");
+    PFN_vkAllocateCommandBuffers allocate =
+            (PFN_vkAllocateCommandBuffers)gdpa(device, "vkAllocateCommandBuffers");
+    PFN_vkBeginCommandBuffer begin =
+            (PFN_vkBeginCommandBuffer)gdpa(device, "vkBeginCommandBuffer");
+    PFN_vkEndCommandBuffer end =
+            (PFN_vkEndCommandBuffer)gdpa(device, "vkEndCommandBuffer");
+    PFN_vkCmdPipelineBarrier barrier =
+            (PFN_vkCmdPipelineBarrier)gdpa(device, "vkCmdPipelineBarrier");
+    PFN_vkCmdClearColorImage clear =
+            (PFN_vkCmdClearColorImage)gdpa(device, "vkCmdClearColorImage");
+    PFN_vkCmdCopyImageToBuffer copy =
+            (PFN_vkCmdCopyImageToBuffer)gdpa(device, "vkCmdCopyImageToBuffer");
+    PFN_vkQueueSubmit submit =
+            (PFN_vkQueueSubmit)gdpa(device, "vkQueueSubmit");
+    PFN_vkCreateFence create_fence =
+            (PFN_vkCreateFence)gdpa(device, "vkCreateFence");
+    PFN_vkWaitForFences wait_fence =
+            (PFN_vkWaitForFences)gdpa(device, "vkWaitForFences");
+    PFN_vkDestroyFence destroy_fence =
+            (PFN_vkDestroyFence)gdpa(device, "vkDestroyFence");
+    PFN_vkDeviceWaitIdle wait_idle =
+            (PFN_vkDeviceWaitIdle)gdpa(device, "vkDeviceWaitIdle");
+    if (!queue || !image || !readback_buffer || !readback_memory || !readback_mapped ||
+            !create_pool || !destroy_pool || !allocate || !begin || !end ||
+            !barrier || !clear || !copy || !submit || !create_fence ||
+            !wait_fence || !destroy_fence) {
+        reportf("FAIL: normal-image clear control missing Vulkan handle or entrypoint.\n");
+        return 0;
+    }
+
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    int submitted = 0;
+    int ok = 0;
+    VkResult vr;
+    VkCommandPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+        .queueFamilyIndex = queue_family,
+    };
+    vr = create_pool(device, &pool_info, NULL, &pool);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: normal-image clear create command pool: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+
+    VkCommandBufferAllocateInfo allocation = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1,
+    };
+    vr = allocate(device, &allocation, &cmd);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: normal-image clear allocate command buffer: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+    VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    vr = create_fence(device, &fence_info, NULL, &fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: normal-image clear create fence: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+
+    VkCommandBufferBeginInfo begin_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    vr = begin(cmd, &begin_info);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: normal-image clear begin command buffer: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+
+    VkImageSubresourceRange range = {
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .baseMipLevel = 0,
+        .levelCount = 1,
+        .baseArrayLayer = 0,
+        .layerCount = 1,
+    };
+    VkImageMemoryBarrier to_dst = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = range,
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, NULL, 0, NULL, 1, &to_dst);
+    VkClearColorValue magenta = { .float32 = {1.0f, 0.0f, 1.0f, 1.0f} };
+    clear(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &magenta, 1, &range);
+
+    VkImageMemoryBarrier to_src = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = range,
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, NULL, 0, NULL, 1, &to_src);
+
+    VkBufferImageCopy copy_region = {
+        .bufferOffset = 0,
+        .bufferRowLength = 0,
+        .bufferImageHeight = 0,
+        .imageSubresource = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .mipLevel = 0,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {width, height, 1},
+    };
+    copy(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_buffer,
+            1, &copy_region);
+    VkBufferMemoryBarrier host_read = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = readback_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE,
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, NULL, 1, &host_read, 0, NULL);
+    vr = end(cmd);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: normal-image clear end command buffer: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+
+    VkSubmitInfo submit_info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd,
+    };
+    vr = submit(queue, 1, &submit_info, fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: normal-image clear vkQueueSubmit: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+    submitted = 1;
+    vr = wait_fence(device, 1, &fence, VK_TRUE, 10000000000ULL);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: normal-image clear fence wait: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+    reportf("INFO: normal-image clear fence signalled; Kbase callback logs remain the authoritative job-completion evidence.\n");
+
+    if ((readback_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
+        PFN_vkInvalidateMappedMemoryRanges invalidate =
+                (PFN_vkInvalidateMappedMemoryRanges)gdpa(device, "vkInvalidateMappedMemoryRanges");
+        if (!invalidate) {
+            reportf("FAIL: normal-image clear requires invalidate but entrypoint is unavailable.\n");
+            goto done;
+        }
+        VkMappedMemoryRange memory_range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = readback_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE,
+        };
+        vr = invalidate(device, 1, &memory_range);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: normal-image clear invalidate: %s (%d).\n",
+                    vk_result_name(vr), vr);
+            goto done;
+        }
+    }
+
+    const uint8_t *pixels = (const uint8_t *)readback_mapped;
+    const uint32_t xs[5] = {0, width / 2u, width - 1u, 0, width - 1u};
+    const uint32_t ys[5] = {0, height / 2u, 0, height - 1u, height - 1u};
+    int match = 1;
+    for (uint32_t i = 0; i < 5; i++) {
+        const uint8_t *pixel = pixels + ((size_t)ys[i] * width + xs[i]) * 4u;
+        if (pixel[0] != 255 || pixel[1] != 0 || pixel[2] != 255 || pixel[3] != 255)
+            match = 0;
+    }
+    if (match) {
+        reportf("PASS: normal-image CmdClearColorImage readback matched RGBA=(255,0,255,255) at 5/5 sample pixels.\n");
+        ok = 1;
+    } else {
+        const uint8_t *center = pixels + ((size_t)(height / 2u) * width + width / 2u) * 4u;
+        reportf("FAIL: normal-image CmdClearColorImage readback center=(%u,%u,%u,%u), expected=(255,0,255,255).\n",
+                center[0], center[1], center[2], center[3]);
+    }
+
+done:
+    if (submitted && wait_idle)
+        wait_idle(device);
+    if (fence != VK_NULL_HANDLE)
+        destroy_fence(device, fence, NULL);
+    if (pool != VK_NULL_HANDLE)
+        destroy_pool(device, pool, NULL);
+    return ok;
 }
 
 JNIEXPORT jstring JNICALL
@@ -1765,9 +2140,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
     if (!graphics_queue_supported) {
         reportf("SKIP: selected Vulkan queue family has no GRAPHICS capability; offscreen rendering not run.\n");
     } else if ((rgba_properties.optimalTilingFeatures
-                & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT))
-                != (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)) {
-        reportf("SKIP: RGBA8 optimal image does not advertise COLOR_ATTACHMENT + TRANSFER_SRC.\n");
+                & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
+                   | VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
+                != (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
+                    | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) {
+        reportf("SKIP: RGBA8 optimal image does not advertise COLOR_ATTACHMENT + TRANSFER_SRC + TRANSFER_DST.\n");
     } else {
         const uint32_t render_width = 32;
         const uint32_t render_height = 32;
@@ -1782,7 +2159,8 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
             .arrayLayers = 1,
             .samples = VK_SAMPLE_COUNT_1_BIT,
             .tiling = VK_IMAGE_TILING_OPTIMAL,
-            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                   | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
         };
@@ -2247,6 +2625,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
             if (presented != presentation_frames)
                 reportf("Surface presentation gate: FAIL/BLOCKED (%d/%d).\n",
                         presented, presentation_frames);
+        }
+        if (!run_normal_image_clear_control(device, gdpa, queue, queue_family,
+                offscreen_image, readback_buffer, readback_memory, readback_mapped,
+                readback_flags, render_width, render_height)) {
+            reportf("NORMAL-IMAGE CmdClearColorImage CONTROL: FAIL.\n");
         }
     }
 

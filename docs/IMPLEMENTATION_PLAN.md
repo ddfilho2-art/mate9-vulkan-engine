@@ -1,5 +1,19 @@
 # Implementation plan and acceptance gates
 
+## Diagnostic round 2 — build and handset validation pending
+
+This round changes only the diagnostic APK; it does not replace the known-good PanVK ICD binary.
+
+- Adds a control that executes the same `vkCmdClearColorImage` meta path on an ordinary PanVK-owned RGBA8 image, then copies the pixels back and checks five magenta sample positions. It has no Android external-memory import or FOREIGN queue-family ownership.
+- Queries `VkAndroidHardwareBufferUsageANDROID` through `vkGetPhysicalDeviceImageFormatProperties2` for the exact external RGBA8 image format/usage and AHB handle type before allocating the buffer. Allocation uses the returned GPU/vendor flags plus CPU read/write; the actual Android descriptor is checked against the queried flags.
+- Enables the DRM format modifier extension when advertised and records the imported DRM modifier and subresource layout when the driver permits it.
+- Optionally inspects the AHB native handle through a dynamically resolved VNDK accessor, logging FD count/sizes, the largest-FD fallback candidate and integer payload. It adds no new private link-time dependency.
+- AHB diagnostics use `PANVK_DEBUG=startup,trace,dump` and a larger log capture. AHB PASS classification rejects Mesa/Kbase incomplete-submission messages even when the fence wait reports success.
+- The normal-image clear result is reported independently. A clear-path error does not suppress the second compute/offscreen initialization cycle or the AHB cycles.
+- New package: `com.ddfilho2.mate9vulkan.surfaceprobe.round2`, app label `Mate 9 Vulkan - Diagnóstico 2`. It installs alongside the existing fullsuite APK; its private storage is separate, so the pinned ICD must be imported into this app once.
+
+**Status:** source changes are prepared for build validation. No handset execution or AHB GPU-access fix is claimed until the new TXT report is inspected.
+
 The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled. Testing is performed by the APK itself, not by games or emulators.
 
 ## Latest device retest — 2026-12-29 (22:23–22:24, -03:00)

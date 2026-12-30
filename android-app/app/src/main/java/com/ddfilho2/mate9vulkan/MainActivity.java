@@ -525,18 +525,20 @@ public final class MainActivity extends Activity {
                 long pssBeforeKb = android.os.Debug.getPss();
                 long nativeHeapBeforeBytes = android.os.Debug.getNativeHeapAllocatedSize();
                 long stabilityStartNanos = System.nanoTime();
+                boolean normalClearCycle1 = false;
+                boolean normalClearCycle2 = false;
                 try {
                     setTestStatus("PanVK compute + renderização offscreen — ciclo 1/2");
                     String firstCycle = nativeRunPanvkTests(driver.getAbsolutePath(), null, 0);
                     tests.append("\n--- PANVK INITIALIZATION CYCLE 1/2 ---\n");
                     tests.append(firstCycle);
+                    normalClearCycle1 = firstCycle.contains("PASS: normal-image CmdClearColorImage readback matched RGBA=(255,0,255,255) at 5/5 sample pixels.");
 
                     boolean firstCyclePass =
                             firstCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
                             && firstCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
                             && firstCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
                             && firstCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
-                            && !firstCycle.contains("MESA: error:")
                             && !firstCycle.contains("VK_ERROR_DEVICE_LOST")
                             && !firstCycle.contains("MEM_FREE(");
 
@@ -545,19 +547,22 @@ public final class MainActivity extends Activity {
                         String secondCycle = nativeRunPanvkTests(driver.getAbsolutePath(), null, 0);
                         tests.append("\n--- PANVK INITIALIZATION CYCLE 2/2 (REOPEN / CLEANUP) ---\n");
                         tests.append(secondCycle);
+                        normalClearCycle2 = secondCycle.contains("PASS: normal-image CmdClearColorImage readback matched RGBA=(255,0,255,255) at 5/5 sample pixels.");
                         boolean secondCyclePass =
                                 secondCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
                                 && secondCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
                                 && secondCycle.contains("PASS: offscreen graphics command submitted and fence signalled 100/100 times.")
                                 && secondCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
-                                && !secondCycle.contains("MESA: error:")
                                 && !secondCycle.contains("VK_ERROR_DEVICE_LOST")
                                 && !secondCycle.contains("MEM_FREE(");
                         tests.append(secondCyclePass ? "PASS" : "FAIL")
                                 .append(": second PanVK initialization, compute, graphics and cleanup cycle.\n");
                     } else {
-                        tests.append("SKIP: second PanVK initialization not attempted because cycle 1 did not pass all stability gates.\n");
+                        tests.append("SKIP: second PanVK initialization not attempted because cycle 1 core compute/offscreen gates did not pass.\n");
                     }
+                    int normalClearPasses = (normalClearCycle1 ? 1 : 0) + (normalClearCycle2 ? 1 : 0);
+                    tests.append("NORMAL-IMAGE CmdClearColorImage CONTROL: ")
+                            .append(normalClearPasses).append("/2 cycles passed.\n");
                 } catch (Throwable error) {
                     tests.append("FAIL: chamada JNI do teste Vulkan: ")
                             .append(describe(error)).append('\n');
@@ -580,7 +585,9 @@ public final class MainActivity extends Activity {
                         tests.append(ahbResult);
                         boolean cyclePass = ahbResult.contains("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS")
                                 && ahbResult.contains("AHB GPU WRITE/CPU READBACK RESULT: PASS")
-                                && ahbResult.contains("5/5 cycles, 25/25 pixels");
+                                && ahbResult.contains("5/5 cycles, 25/25 pixels")
+                                && !ahbResult.contains("MESA: error:")
+                                && !ahbResult.contains("panvk: the kbase submission did not complete");
                         if (cyclePass) {
                             ahbPassed++;
                             tests.append("PASS: AHB allocation/import/GPU readback cycle ")
