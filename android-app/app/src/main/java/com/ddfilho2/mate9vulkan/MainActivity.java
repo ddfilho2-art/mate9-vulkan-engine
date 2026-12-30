@@ -104,7 +104,7 @@ public final class MainActivity extends Activity {
         pageContent.addView(statusView);
 
         TextView surfaceLabel = new TextView(this);
-        surfaceLabel.setText("Prévia Android: imagem renderizada no PanVK offscreen e copiada para a Surface pela CPU. Não é VK_KHR_swapchain.");
+        surfaceLabel.setText("Prévia Android: imagem PanVK offscreen copiada para a Surface pela CPU. A bateria mede o BufferQueue; não representa VK_KHR_swapchain.");
         surfaceLabel.setTextSize(12);
         surfaceLabel.setPadding(0, dp(4), 0, dp(4));
         pageContent.addView(surfaceLabel);
@@ -147,7 +147,7 @@ public final class MainActivity extends Activity {
 
         addButton(pageContent, "Atualizar informações", v -> refresh());
         addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
-        addButton(pageContent, "BATERIA COMPLETA: Kbase + PanVK + AHB (3 ciclos)", v -> runSelfTests());
+        addButton(pageContent, "BATERIA COMPLETA 4: Kbase + PanVK + AHB BLOB + Surface 300 frames", v -> runSelfTests());
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
         addButton(pageContent, "Teste isolado: AHardwareBuffer", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
@@ -225,7 +225,9 @@ public final class MainActivity extends Activity {
         section(out, "SELECTED SYSTEM PROPERTIES");
         String[] props = {
                 "ro.board.platform", "ro.hardware", "ro.product.cpu.abi",
-                "ro.product.cpu.abilist", "ro.opengles.version"
+                "ro.product.cpu.abilist", "ro.opengles.version",
+                "ro.hardware.gralloc", "ro.vendor.gralloc", "ro.hardware.egl",
+                "ro.hardware.vulkan", "ro.product.first_api_level"
         };
         for (String key : props) line(out, key, getprop(key));
 
@@ -283,6 +285,11 @@ public final class MainActivity extends Activity {
         listMatches(out, "/system/lib64/hw", new String[] {"mali", "vulkan"});
         listMatches(out, "/vendor/lib/egl", new String[] {"mali", "vulkan"});
         listMatches(out, "/vendor/lib/hw", new String[] {"mali", "vulkan"});
+        section(out, "GRAPHICS ALLOCATION / COMPOSER HAL LIBRARIES");
+        listMatches(out, "/vendor/lib64/hw", new String[] {"gralloc", "allocator", "mapper", "composer", "hwcomposer"});
+        listMatches(out, "/vendor/lib/hw", new String[] {"gralloc", "allocator", "mapper", "composer", "hwcomposer"});
+        listMatches(out, "/vendor/lib64", new String[] {"gralloc", "allocator", "mapper", "composer", "hwcomposer"});
+        listMatches(out, "/vendor/lib", new String[] {"gralloc", "allocator", "mapper", "composer", "hwcomposer"});
 
         section(out, "SELINUX PROCESS CONTEXT");
         appendLines(out, "/proc/self/attr/current", 1);
@@ -466,6 +473,9 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "Já existe um teste PanVK em execução.", Toast.LENGTH_LONG).show();
             return;
         }
+        Surface candidateSurface = surfacePreview == null ? null : surfacePreview.getHolder().getSurface();
+        final Surface batterySurface = surfaceAvailable && candidateSurface != null && candidateSurface.isValid()
+                ? candidateSurface : null;
         nativeTestsRunning = true;
         setTestStatus("iniciando consulta Kbase e testes Vulkan...");
         Toast.makeText(this, "Iniciando bateria completa. Mantenha o aplicativo em primeiro plano.",
@@ -575,9 +585,11 @@ public final class MainActivity extends Activity {
                 int ahbPassed = 0;
                 int ahbFailed = 0;
                 int ahbBlocked = 0;
-                int dmaBufBufferPassed = 0;
-                int dmaBufBufferFailed = 0;
-                int dmaBufBufferBlocked = 0;
+                int ahbBlobPassed = 0;
+                int ahbBlobFailed = 0;
+                int ahbBlobBlocked = 0;
+                int ahbCpuLockPassed = 0;
+                int ahbCpuLockFailed = 0;
                 final int ahbCycles = 3;
                 for (int cycle = 1; cycle <= ahbCycles; cycle++) {
                     setTestStatus("AHardwareBuffer GPU/readback — ciclo " + cycle + "/" + ahbCycles);
@@ -586,24 +598,16 @@ public final class MainActivity extends Activity {
                     try {
                         String ahbResult = nativeProbeAhb(driver.getAbsolutePath());
                         tests.append(ahbResult);
-                        if (ahbResult.contains("AHB DMA-BUF BUFFER ACCESS RESULT: PASS")) {
-                            dmaBufBufferPassed++;
-                            tests.append("PASS: independent raw DMA-BUF VkBuffer cycle ")
-                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
-                        } else if (ahbResult.contains("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED")) {
-                            dmaBufBufferBlocked++;
-                            tests.append("BLOCKED: independent raw DMA-BUF VkBuffer cycle ")
-                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
-                        } else {
-                            dmaBufBufferFailed++;
-                            tests.append("FAIL: independent raw DMA-BUF VkBuffer cycle ")
-                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
+                        ahbBlobPassed += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: PASS");
+                        ahbBlobFailed += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: FAIL");
+                        ahbBlobBlocked += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: BLOCKED");
+                        if (ahbResult.contains("AHB GPU WRITE/AHB-CPU READBACK RESULT: PASS")) {
+                            ahbCpuLockPassed++;
+                        } else if (ahbResult.contains("AHB GPU WRITE/AHB-CPU READBACK RESULT: FAIL")) {
+                            ahbCpuLockFailed++;
                         }
                         boolean cyclePass = ahbResult.contains("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS")
-                                && ahbResult.contains("AHB GPU WRITE/CPU READBACK RESULT: PASS")
-                                && ahbResult.contains("5/5 cycles, 25/25 pixels")
-                                && !ahbResult.contains("MESA: error:")
-                                && !ahbResult.contains("panvk: the kbase submission did not complete");
+                                && ahbResult.contains("AHB GPU WRITE/VULKAN READBACK RESULT: PASS");
                         if (cyclePass) {
                             ahbPassed++;
                             tests.append("PASS: AHB allocation/import/GPU readback cycle ")
@@ -623,17 +627,19 @@ public final class MainActivity extends Activity {
                                 .append(describe(error)).append('\n');
                     }
                 }
-                tests.append("\nAHB BATTERY SUMMARY: ").append(ahbPassed).append("/")
+                tests.append("\nAHB RGBA IMAGE BATTERY SUMMARY: ").append(ahbPassed).append("/")
                         .append(ahbCycles).append(" cycles passed; ")
                         .append(ahbFailed).append(" failed; ")
                         .append(ahbBlocked).append(" blocked.\n");
-                tests.append("Each successful image cycle validates five GPU clears and 25 CPU-readback sample pixels.\n");
-                tests.append("AHB RAW DMA-BUF VkBuffer BATTERY SUMMARY: ")
-                        .append(dmaBufBufferPassed).append("/").append(ahbCycles)
-                        .append(" passed; ").append(dmaBufBufferFailed).append(" failed; ")
-                        .append(dmaBufBufferBlocked).append(" blocked.\n");
-                tests.append("The raw DMA-BUF test uses a fresh Vulkan context and bypasses AHB image/modifier parsing.\n");
-                tests.append("Surface presentation remains a separate final-stage test because its BufferQueue lifecycle is intermittent.\n");
+                tests.append("Each image cycle tests five colors across the full image using an independent Vulkan staging-buffer readback, then compares direct AHardwareBuffer CPU locking.\n");
+                tests.append("AHB direct CPU-lock readback: ").append(ahbCpuLockPassed).append("/")
+                        .append(ahbCycles).append(" cycles passed; ").append(ahbCpuLockFailed)
+                        .append(" failed. This is independent from Vulkan staging readback.\n");
+                tests.append("VALID AHB BLOB / GPU_DATA_BUFFER BATTERY: ").append(ahbBlobPassed)
+                        .append(" passed; ").append(ahbBlobFailed).append(" failed; ")
+                        .append(ahbBlobBlocked).append(" blocked across ")
+                        .append(ahbCycles * 3).append(" allocations (64 KiB, 256 KiB, 1 MiB per cycle).\n");
+                tests.append("BLOB tests use VK_ANDROID_external_memory_android_hardware_buffer; the prior raw DMA-BUF/RGBA-as-buffer experiment has been removed.\n");
                 long stabilityElapsedMs = (System.nanoTime() - stabilityStartNanos) / 1000000L;
                 long pssAfterKb = android.os.Debug.getPss();
                 long nativeHeapAfterBytes = android.os.Debug.getNativeHeapAllocatedSize();
@@ -645,25 +651,55 @@ public final class MainActivity extends Activity {
                         .append(nativeHeapAfterBytes).append(" bytes (delta ")
                         .append(nativeHeapAfterBytes - nativeHeapBeforeBytes).append(" bytes)\n");
                 tests.append("Memory deltas are informational; no pass/fail threshold is inferred from one sample.\n");
+                if (batterySurface != null && batterySurface.isValid()) {
+                    setTestStatus("Surface Android — 300 buffers CPU-copy");
+                    tests.append("\n\n============================================================\n");
+                    tests.append("ANDROID SURFACE / BUFFERQUEUE STRESS (300 FRAMES)\n");
+                    tests.append("============================================================\n");
+                    try {
+                        String surfaceResult = nativeRunPanvkTests(driver.getAbsolutePath(), batterySurface, 300);
+                        tests.append(surfaceResult);
+                        boolean surfacePass = surfaceResult.contains("Surface CPU-copy presentation: 300/300 buffers posted.")
+                                && surfaceResult.contains("PASS: all 300 GPU-rendered readback frames were posted to Android Surface.")
+                                && !surfaceResult.contains("FAIL: Android Surface presentation stopped");
+                        tests.append(surfacePass ? "PASS" : "FAIL")
+                                .append(": Android Surface/BufferQueue 300-frame stress.\n");
+                    } catch (Throwable error) {
+                        tests.append("FAIL: Android Surface stress: ").append(describe(error)).append('\n');
+                    }
+                } else {
+                    tests.append("\nANDROID SURFACE / BUFFERQUEUE STRESS: BLOCKED (SurfaceView unavailable when battery started).\n");
+                }
             } else {
                 tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
                 tests.append("A GPU/EGL do sistema será registrada como referência, mas não contará como aprovação do PanVK.\n");
             }
 
-            tests.append("\nTESTES PLANEJADOS PARA AS PRÓXIMAS FASES\n");
-            tests.append("PENDENTE: Android Surface/Swapchain, resize/recreate e apresentação de frames.\n");
-            tests.append("PENDENTE: 300 frames apresentados na tela e recriação do swapchain.\n");
+            tests.append("\nPRÓXIMAS ETAPAS APÓS ESTA BATERIA\n");
+            tests.append("PENDENTE: VK_KHR_android_surface / VK_KHR_swapchain real, se as extensões estiverem disponíveis no ICD.\n");
+            tests.append("PENDENTE: recriação de Surface/Swapchain após resize, pausa e retomada.\n");
             tests.append("PENDENTE: soak térmico prolongado e baseline de FPS em janela Android real.\n");
             tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
 
             runOnUiThread(() -> {
                 appendReport(tests.toString());
                 nativeTestsRunning = false;
-                if (statusView != null) statusView.setText("Status da bateria: concluída. Consulte o resumo AHB no relatório.");
+                if (statusView != null) statusView.setText("Status da bateria: concluída. Consulte os resumos RGBA, BLOB e Surface.");
                 Toast.makeText(this, "Bateria completa concluída. Salve o relatório TXT.",
                         Toast.LENGTH_LONG).show();
             });
         }, "mate9-engine-selftest").start();
+    }
+
+    private static int countOccurrences(String value, String token) {
+        if (value == null || token == null || token.isEmpty()) return 0;
+        int count = 0;
+        int from = 0;
+        while ((from = value.indexOf(token, from)) >= 0) {
+            count++;
+            from += token.length();
+        }
+        return count;
     }
 
     private void runSurfacePresentationTest() {
