@@ -569,6 +569,7 @@ public final class MainActivity extends Activity {
                 tests.append("============================================================\n");
                 int ahbPassed = 0;
                 int ahbFailed = 0;
+                int ahbBlocked = 0;
                 final int ahbCycles = 3;
                 for (int cycle = 1; cycle <= ahbCycles; cycle++) {
                     setTestStatus("AHardwareBuffer GPU/readback — ciclo " + cycle + "/" + ahbCycles);
@@ -584,6 +585,10 @@ public final class MainActivity extends Activity {
                             ahbPassed++;
                             tests.append("PASS: AHB allocation/import/GPU readback cycle ")
                                     .append(cycle).append("/").append(ahbCycles).append(".\n");
+                        } else if (ahbResult.contains("BLOCKED:")) {
+                            ahbBlocked++;
+                            tests.append("BLOCKED: AHB allocation/import/GPU readback cycle ")
+                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
                         } else {
                             ahbFailed++;
                             tests.append("FAIL: AHB allocation/import/GPU readback cycle ")
@@ -597,7 +602,8 @@ public final class MainActivity extends Activity {
                 }
                 tests.append("\nAHB BATTERY SUMMARY: ").append(ahbPassed).append("/")
                         .append(ahbCycles).append(" cycles passed; ")
-                        .append(ahbFailed).append(" failed.\n");
+                        .append(ahbFailed).append(" failed; ")
+                        .append(ahbBlocked).append(" blocked.\n");
                 tests.append("Each successful cycle validates five GPU clears and 25 CPU-readback sample pixels.\n");
                 tests.append("Surface presentation remains a separate final-stage test because its BufferQueue lifecycle is intermittent.\n");
                 long stabilityElapsedMs = (System.nanoTime() - stabilityStartNanos) / 1000000L;
