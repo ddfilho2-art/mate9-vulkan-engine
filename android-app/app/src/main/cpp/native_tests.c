@@ -1227,6 +1227,13 @@ run_ahb_blob_buffer_case(
     reportf("AHB BLOB GPU fill -> Vulkan staging: %s; badWords=%llu/%u.\n",
             gpu_write_pass?"PASS":"FAIL",
             (unsigned long long)staging_bad_words,byte_size/4u);
+    if(staging_bad_words && staging_first_bad!=SIZE_MAX) {
+        uint32_t first_value=0;
+        memcpy(&first_value,write_stage+staging_first_bad*4u,4u);
+        reportf("AHB BLOB Vulkan-staging first mismatch: word=%llu offset=%llu observed=%08x expected=%08x.\n",
+                (unsigned long long)staging_first_bad,
+                (unsigned long long)(staging_first_bad*4u),first_value,write_pattern);
+    }
     vr=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,NULL,&ahb_cpu);
     if(vr!=0 || !ahb_cpu) {
         reportf("FAIL: AHB BLOB CPU read lock after GPU fill returned %d.\n",vr);
@@ -1258,8 +1265,16 @@ run_ahb_blob_buffer_case(
             sample0,sample1,sample2,sample3,write_pattern,
             (unsigned long long)bad_words,byte_size/4u);
     int ahb_cpu_write_visible=(bad_words==0);
-    reportf("AHB BLOB GPU WRITE -> AHB CPU READBACK: %s.\n",
-            ahb_cpu_write_visible?"PASS":"FAIL");
+    reportf("AHB BLOB GPU WRITE -> AHB CPU READBACK: %s; badWords=%llu/%u.\n",
+            ahb_cpu_write_visible?"PASS":"FAIL",
+            (unsigned long long)bad_words,byte_size/4u);
+    if(bad_words && first_bad_word!=SIZE_MAX) {
+        uint32_t first_value=0;
+        memcpy(&first_value,(const uint8_t *)ahb_cpu+first_bad_word*4u,4u);
+        reportf("AHB BLOB CPU-mapping first mismatch: word=%llu offset=%llu observed=%08x expected=%08x.\n",
+                (unsigned long long)first_bad_word,
+                (unsigned long long)(first_bad_word*4u),first_value,write_pattern);
+    }
     reportf("AHB BLOB GPU WRITE -> Vulkan staging is the authoritative GPU-write result; direct CPU-lock result is recorded separately.\n");
 
     /* Direction B: CPU writes a nontrivial byte sequence, GPU copies it into a normal
