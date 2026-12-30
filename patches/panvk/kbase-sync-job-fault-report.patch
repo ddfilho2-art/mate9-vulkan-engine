@@ -18,13 +18,16 @@ index 0000000..0000000 100644
              k++;
           }
           b++;
-@@ -380,6 +383,14 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
+@@ -380,6 +383,17 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
           panvk_gs_dbg_pos_cpu = NULL;
 -      } else if (nr_atoms && !pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms))
 -         mesa_loge("panvk: the kbase submission did not complete");
 +      } else if (nr_atoms) {
 +         if (!pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms)) {
 +            mesa_loge("panvk: the kbase submission did not complete");
++            /* The descriptor pool uses WB_MMAP. Invalidate GPU-written job
++             * headers before the CPU-side fault reporter reads them. */
++            panvk_pool_invalidate_maps(&cmdbuf->desc_pool);
 +            /* The synchronous Kbase path used on older JM kernels must emit
 +             * the same per-job status and fault address as the async path. */
 +            struct panvk_cmd_buffer *failed_cmdbufs[] = {cmdbuf};
