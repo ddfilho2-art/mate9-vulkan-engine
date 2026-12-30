@@ -2,7 +2,7 @@ diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/j
 index 0000000..0000000 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
-@@ -84,8 +84,9 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
+@@ -84,9 +84,14 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
           unsigned k = 0;
           util_dynarray_foreach(&batch->jobs, void *, job) {
              const uint32_t *w = *job;
@@ -16,7 +16,7 @@ index 0000000..0000000 100644
              k++;
           }
           b++;
-@@ -392,8 +393,14 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
+@@ -380,6 +385,14 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
           panvk_gs_dbg_pos_cpu = NULL;
 -      } else if (nr_atoms && !pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms))
 -         mesa_loge("panvk: the kbase submission did not complete");
