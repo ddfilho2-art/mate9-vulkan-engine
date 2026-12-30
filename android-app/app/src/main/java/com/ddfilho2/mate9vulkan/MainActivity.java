@@ -575,6 +575,9 @@ public final class MainActivity extends Activity {
                 int ahbPassed = 0;
                 int ahbFailed = 0;
                 int ahbBlocked = 0;
+                int dmaBufBufferPassed = 0;
+                int dmaBufBufferFailed = 0;
+                int dmaBufBufferBlocked = 0;
                 final int ahbCycles = 3;
                 for (int cycle = 1; cycle <= ahbCycles; cycle++) {
                     setTestStatus("AHardwareBuffer GPU/readback — ciclo " + cycle + "/" + ahbCycles);
@@ -583,6 +586,19 @@ public final class MainActivity extends Activity {
                     try {
                         String ahbResult = nativeProbeAhb(driver.getAbsolutePath());
                         tests.append(ahbResult);
+                        if (ahbResult.contains("AHB DMA-BUF BUFFER ACCESS RESULT: PASS")) {
+                            dmaBufBufferPassed++;
+                            tests.append("PASS: independent raw DMA-BUF VkBuffer cycle ")
+                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
+                        } else if (ahbResult.contains("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED")) {
+                            dmaBufBufferBlocked++;
+                            tests.append("BLOCKED: independent raw DMA-BUF VkBuffer cycle ")
+                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
+                        } else {
+                            dmaBufBufferFailed++;
+                            tests.append("FAIL: independent raw DMA-BUF VkBuffer cycle ")
+                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
+                        }
                         boolean cyclePass = ahbResult.contains("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS")
                                 && ahbResult.contains("AHB GPU WRITE/CPU READBACK RESULT: PASS")
                                 && ahbResult.contains("5/5 cycles, 25/25 pixels")
@@ -611,7 +627,12 @@ public final class MainActivity extends Activity {
                         .append(ahbCycles).append(" cycles passed; ")
                         .append(ahbFailed).append(" failed; ")
                         .append(ahbBlocked).append(" blocked.\n");
-                tests.append("Each successful cycle validates five GPU clears and 25 CPU-readback sample pixels.\n");
+                tests.append("Each successful image cycle validates five GPU clears and 25 CPU-readback sample pixels.\n");
+                tests.append("AHB RAW DMA-BUF VkBuffer BATTERY SUMMARY: ")
+                        .append(dmaBufBufferPassed).append("/").append(ahbCycles)
+                        .append(" passed; ").append(dmaBufBufferFailed).append(" failed; ")
+                        .append(dmaBufBufferBlocked).append(" blocked.\n");
+                tests.append("The raw DMA-BUF test uses a fresh Vulkan context and bypasses AHB image/modifier parsing.\n");
                 tests.append("Surface presentation remains a separate final-stage test because its BufferQueue lifecycle is intermittent.\n");
                 long stabilityElapsedMs = (System.nanoTime() - stabilityStartNanos) / 1000000L;
                 long pssAfterKb = android.os.Debug.getPss();

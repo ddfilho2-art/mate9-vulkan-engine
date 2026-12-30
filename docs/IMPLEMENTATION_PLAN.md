@@ -1,5 +1,26 @@
 # Implementation plan and acceptance gates
 
+## Diagnostic round 3 — raw DMA-BUF buffer path isolation
+
+Handset evidence from `Mate 9 Vulkan - Diagnóstico 2` (2026-12-30 11:22–11:23 -03:00):
+
+- Kbase JM UAPI 11.10 / GET_GPUPROPS PASS; GPU product 0x60a0, raw GPU ID 0x60a00002.
+- PanVK baseline PASS twice: 600/600 compute submits/fences, exact 0x12345678 readback, 200/200 offscreen draw/fence cycles, and ordinary-image `vkCmdClearColorImage` readback 2/2.
+- AHB image allocation, queried usage (0x20000a00 required / 0x20000a22 actual), image creation, DMA-BUF memory import and bind PASS in all 3 cycles.
+- AHB image GPU writes FAIL in 3/3 cycles: first green clear did not change CPU-visible bytes. Mesa logged ARM unknown handle layout -> linear fallback, Kbase event 0x4002 / atom not DONE, and incomplete PanVK submission. Fence success alone is not accepted as job-completion proof.
+- Native handle: 2 FDs / 61 ints; largest FD 16,384 bytes, auxiliary FD 4,096 bytes; magic 0x03141592 at native-handle data index 2. Known Exynos/MediaTek parser offsets do not match this Huawei layout.
+
+Round 3 adds two diagnostics without modifying the pinned PanVK ICD:
+
+1. Enumerate RGBA8 DRM modifiers and report whether LINEAR is advertised with color-attachment/transfer features.
+2. After the AHB image/device context is fully torn down, create a fresh Vulkan device and import the same largest AHB DMA-BUF FD as a `VkBuffer` using `VK_EXT_external_memory_dma_buf` + `VK_KHR_external_memory_fd`. The probe queries both native-handle FDs, performs a GPU fill, releases ownership to FOREIGN, then checks four CPU-visible byte samples.
+
+This raw DMA-BUF-to-`VkBuffer` test deliberately bypasses Android AHB image-import/gralloc-modifier parsing. It is not a BLOB/GPU_DATA_BUFFER AHB-conformance test and does not claim an image-layout fix. Its outcome is reported separately from the AHB image battery.
+
+New side-by-side package: `com.ddfilho2.mate9vulkan.surfaceprobe.round3`; app label: `Mate 9 Vulkan - Diagnóstico 3`. The round2 APK/data remain untouched; import the same pinned `libvulkan_panfrost.so` into round3 once.
+
+**Status:** source changes are prepared for build validation; handset execution is pending. No AHB image GPU-access fix is claimed.
+
 ## Diagnostic round 2 — build and handset validation pending
 
 This round changes only the diagnostic APK; it does not replace the known-good PanVK ICD binary.
