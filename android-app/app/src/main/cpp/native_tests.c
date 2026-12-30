@@ -910,6 +910,7 @@ run_ahb_blob_buffer_case(
     void *staging_map=NULL;
     int staging_mapped=0;
     int ahb_cpu_locked=0;
+    AHardwareBuffer *locked_ahb=NULL;
     int submitted=0;
     void *ahb_cpu=NULL;
     int gpu_write_pass=0;
@@ -991,8 +992,8 @@ run_ahb_blob_buffer_case(
     reportf("AHB BLOB buffer requirements: size=%llu alignment=%llu reqBits=0x%x AHBbits=0x%x compatible=0x%x.\n",
             (unsigned long long)ahb_req.size,(unsigned long long)ahb_req.alignment,
             ahb_req.memoryTypeBits,ahb_props.memoryTypeBits,compatible_bits);
-    if(ahb_type==UINT32_MAX) {
-        reportf("BLOCKED: AHB BLOB has no memory type compatible with the Vulkan buffer.\n");
+    if(ahb_type==UINT32_MAX || ahb_req.size>ahb_props.allocationSize) {
+        reportf("BLOCKED: AHB BLOB has no compatible memory type or allocationSize is smaller than VkBuffer requirements.\n");
         outcome=0;
         goto done;
     }
@@ -1069,8 +1070,9 @@ run_ahb_blob_buffer_case(
     reportf("AHB BLOB GPU-read buffer requirements: size=%llu alignment=%llu reqBits=0x%x AHBbits=0x%x compatible=0x%x.\n",
             (unsigned long long)gpu_read_req.size,(unsigned long long)gpu_read_req.alignment,
             gpu_read_req.memoryTypeBits,gpu_read_props.memoryTypeBits,gpu_read_compatible);
-    if(gpu_read_type==UINT32_MAX || gpu_read_props.allocationSize<byte_size) {
-        reportf("BLOCKED: second AHB BLOB has no compatible memory type or insufficient size.\n");
+    if(gpu_read_type==UINT32_MAX || gpu_read_props.allocationSize<byte_size
+       || gpu_read_req.size>gpu_read_props.allocationSize) {
+        reportf("BLOCKED: second AHB BLOB has no compatible memory type or allocationSize is smaller than VkBuffer requirements.\n");
         outcome=0;
         goto done;
     }
@@ -1188,9 +1190,11 @@ run_ahb_blob_buffer_case(
         goto done;
     }
     ahb_cpu_locked=1;
+    locked_ahb=ahb;
     memset(ahb_cpu,0x5a,byte_size);
-    ar=AHardwareBuffer_unlock(ahb,NULL);
+    ar=AHardwareBuffer_unlock(locked_ahb,NULL);
     ahb_cpu_locked=0;
+    locked_ahb=NULL;
     ahb_cpu=NULL;
     if(ar!=0) {
         reportf("FAIL: AHB BLOB CPU prefill unlock returned %d.\n",ar);
@@ -1317,12 +1321,17 @@ run_ahb_blob_buffer_case(
         goto done;
     }
     ahb_cpu_locked=1;
+    locked_ahb=ahb;
     size_t bad_words=0,first_bad_word=SIZE_MAX;
+    uint32_t first_cpu_value=0;
     for(size_t i=0;i<(size_t)byte_size/4u;i++) {
         uint32_t observed=0;
         memcpy(&observed,(const uint8_t *)ahb_cpu+i*4u,4u);
         if(observed!=write_pattern) {
-            if(first_bad_word==SIZE_MAX) first_bad_word=i;
+            if(first_bad_word==SIZE_MAX) {
+                first_bad_word=i;
+                first_cpu_value=observed;
+            }
             bad_words++;
         }
     }
@@ -1331,8 +1340,9 @@ run_ahb_blob_buffer_case(
     memcpy(&sample1,(const uint8_t *)ahb_cpu+byte_size/4u,4);
     memcpy(&sample2,(const uint8_t *)ahb_cpu+byte_size/2u,4);
     memcpy(&sample3,(const uint8_t *)ahb_cpu+byte_size-4u,4);
-    ar=AHardwareBuffer_unlock(ahb,NULL);
+    ar=AHardwareBuffer_unlock(locked_ahb,NULL);
     ahb_cpu_locked=0;
+    locked_ahb=NULL;
     ahb_cpu=NULL;
     if(ar!=0) {
         reportf("FAIL: AHB BLOB CPU unlock after GPU fill returned %d.\n",ar);
@@ -1346,11 +1356,9 @@ run_ahb_blob_buffer_case(
             ahb_cpu_write_visible?"PASS":"FAIL",
             (unsigned long long)bad_words,byte_size/4u);
     if(bad_words && first_bad_word!=SIZE_MAX) {
-        uint32_t first_value=0;
-        memcpy(&first_value,(const uint8_t *)ahb_cpu+first_bad_word*4u,4u);
         reportf("AHB BLOB CPU-mapping first mismatch: word=%llu offset=%llu observed=%08x expected=%08x.\n",
                 (unsigned long long)first_bad_word,
-                (unsigned long long)(first_bad_word*4u),first_value,write_pattern);
+                (unsigned long long)(first_bad_word*4u),first_cpu_value,write_pattern);
     }
     reportf("AHB BLOB GPU WRITE -> Vulkan staging is the authoritative GPU-write result; direct CPU-lock result is recorded separately.\n");
 
@@ -1362,11 +1370,13 @@ run_ahb_blob_buffer_case(
         goto done;
     }
     ahb_cpu_locked=1;
+    locked_ahb=gpu_read_ahb;
     uint8_t *input=(uint8_t *)ahb_cpu;
     for(uint32_t i=0;i<byte_size;i++)
         input[i]=(uint8_t)((i*37u+(i>>8)+0x29u)&0xffu);
-    ar=AHardwareBuffer_unlock(ahb,NULL);
+    ar=AHardwareBuffer_unlock(locked_ahb,NULL);
     ahb_cpu_locked=0;
+    locked_ahb=NULL;
     ahb_cpu=NULL;
     if(ar!=0) {
         reportf("FAIL: AHB BLOB CPU pattern unlock returned %d.\n",ar);
@@ -1484,7 +1494,8 @@ run_ahb_blob_buffer_case(
     reportf("AHB BLOB CPU WRITE -> GPU COPY -> CPU READBACK: %s.\n",gpu_read_pass?"PASS":"FAIL");
 
 done:
-    if(ahb_cpu_locked && ahb_cpu) (void)AHardwareBuffer_unlock(ahb,NULL);
+    if(ahb_cpu_locked && ahb_cpu && locked_ahb)
+        (void)AHardwareBuffer_unlock(locked_ahb,NULL);
     if(submitted && wait_idle) (void)wait_idle(device);
     if(staging_mapped && staging_memory!=VK_NULL_HANDLE) unmap_memory(device,staging_memory);
     if(fence!=VK_NULL_HANDLE && destroy_fence) destroy_fence(device,fence,NULL);
