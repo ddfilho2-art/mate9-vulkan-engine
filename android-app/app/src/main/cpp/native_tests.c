@@ -364,76 +364,6 @@ done:
 }
 
 
-/* Optional VNDK introspection: no new link-time libnativewindow dependency.
- * The native handle and its FDs are borrowed from AHardwareBuffer. */
-static void
-report_ahb_native_handle_layout(void *icd_library, AHardwareBuffer *ahb)
-{
-    typedef const void *(*PFN_get_ahb_native_handle)(const AHardwareBuffer *);
-    struct native_handle_view {
-        int version;
-        int numFds;
-        int numInts;
-        int data[];
-    };
-    PFN_get_ahb_native_handle get_handle =
-            (PFN_get_ahb_native_handle)dlsym(icd_library, "AHardwareBuffer_getNativeHandle");
-    if (!get_handle)
-        get_handle = (PFN_get_ahb_native_handle)dlsym(RTLD_DEFAULT, "AHardwareBuffer_getNativeHandle");
-    if (!get_handle) {
-        reportf("INFO: AHardwareBuffer_getNativeHandle is not visible in this linker namespace; native-handle details unavailable.\n");
-        return;
-    }
-    const struct native_handle_view *handle =
-            (const struct native_handle_view *)get_handle(ahb);
-    if (!handle) {
-        reportf("WARN: AHardwareBuffer_getNativeHandle returned NULL.\n");
-        return;
-    }
-    if (handle->numFds < 0 || handle->numFds > 16 ||
-            handle->numInts < 0 || handle->numInts > 128) {
-        reportf("WARN: native_handle dimensions rejected (fds=%d ints=%d).\n",
-                handle->numFds, handle->numInts);
-        return;
-    }
-    reportf("AHB native_handle: version=%d numFds=%d numInts=%d.\n",
-            handle->version, handle->numFds, handle->numInts);
-    off_t largest_size = -1;
-    int largest_index = -1;
-    for (int i = 0; i < handle->numFds; i++) {
-        int fd = handle->data[i];
-        if (fd < 0) {
-            reportf("AHB native_handle fd[%d] is invalid (%d).\n", i, fd);
-            continue;
-        }
-        off_t saved = lseek(fd, 0, SEEK_CUR);
-        errno = 0;
-        off_t size = lseek(fd, 0, SEEK_END);
-        int seek_error = errno;
-        if (saved >= 0)
-            (void)lseek(fd, saved, SEEK_SET);
-        else
-            (void)lseek(fd, 0, SEEK_SET);
-        reportf("AHB native_handle fd[%d]=%d size=%lld lseek_errno=%d.\n",
-                i, fd, (long long)size, seek_error);
-        if (size > largest_size) {
-            largest_size = size;
-            largest_index = i;
-        }
-    }
-    if (largest_index >= 0)
-        reportf("AHB largest-FD fallback candidate: index=%d size=%lld (Mesa ARM fallback selects the largest buffer FD when it cannot parse the layout).\n",
-                largest_index, (long long)largest_size);
-    reportf("AHB native_handle integer payload (%d ints):", handle->numInts);
-    for (int i = 0; i < handle->numInts; i++) {
-        if ((i % 8) == 0)
-            reportf("\n  [%02d]", i);
-        reportf(" %08x", (unsigned)handle->data[handle->numFds + i]);
-    }
-    reportf("\n");
-}
-
-
 struct mate9_native_handle_view {
     int version;
     int numFds;
@@ -1324,6 +1254,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     }
     vk_result = enumerate_device_extensions(physicals[0], NULL, &extension_count, extensions);
     int ahb_extension_found = 0;
+    int drm_modifier_extension_found = 0;
     int dma_buf_extension_found = 0;
     int external_memory_fd_extension_found = 0;
     int foreign_queue_extension_found = 0;
@@ -1332,6 +1263,9 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
             if (strcmp(extensions[i].extensionName,
                     VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0) {
                 ahb_extension_found = 1;
+            } else if (strcmp(extensions[i].extensionName,
+                    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) == 0) {
+                drm_modifier_extension_found = 1;
             } else if (strcmp(extensions[i].extensionName,
                     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) == 0) {
                 dma_buf_extension_found = 1;
@@ -1546,10 +1480,14 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
             (unsigned long long)actual_desc.usage,
             (unsigned long long)missing_usage);
     ahb_dma_buf_fd = report_ahb_native_handle_layout(library, ahb);
-    report_rgba8_drm_modifiers(
-            (PFN_vkGetPhysicalDeviceFormatProperties2)icd_gipa(
-                    instance, "vkGetPhysicalDeviceFormatProperties2"),
-            physicals[0]);
+    if (drm_modifier_extension_found) {
+        report_rgba8_drm_modifiers(
+                (PFN_vkGetPhysicalDeviceFormatProperties2)icd_gipa(
+                        instance, "vkGetPhysicalDeviceFormatProperties2"),
+                physicals[0]);
+    } else {
+        reportf("DRM modifier query BLOCKED: VK_EXT_image_drm_format_modifier is not advertised.\\n");
+    }
     if (missing_usage != 0) {
         reportf("BLOCKED: allocated AHardwareBuffer omitted Vulkan-recommended usage flags.\n");
         goto ahb_probe_cleanup;
