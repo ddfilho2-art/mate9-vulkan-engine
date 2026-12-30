@@ -336,7 +336,15 @@ PY
 export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
-echo "Building PanVK source $ACTUAL_COMMIT for Android API 28 / arm64-v8a (app-process offscreen profile)."
+# Preserve an exact reviewable record of every local build patch, including the
+# synchronous Kbase fault-report instrumentation applied by the workflow above.
+git -C "$PANVK_DIR" diff --check || die "PanVK source patch set contains whitespace errors."
+git -C "$PANVK_DIR" diff --binary > "$OUT_DIR/panvk-source-patches.diff"
+[[ -s "$OUT_DIR/panvk-source-patches.diff" ]] || die "Expected PanVK diagnostic patch set is empty."
+PANVK_PATCHSET_SHA256="$(sha256sum "$OUT_DIR/panvk-source-patches.diff" | awk '{print $1}')"
+export PANVK_PATCHSET_SHA256
+echo "PanVK source patch-set SHA-256: $PANVK_PATCHSET_SHA256"
+echo "Building PanVK source $ACTUAL_COMMIT plus recorded local patches for Android API 28 / arm64-v8a."
 ANDROID_NDK_HOME="$NDK" BUILD_DIR="$BUILD_DIR" GRALLOC=0 sh ./build.sh "$NDK"
 
 shopt -s nullglob
@@ -403,6 +411,8 @@ manifest = {
     "driver": "Mesa PanVK for Mali kbase",
     "sourceRepository": "https://github.com/JimVulkan/mali-panvk",
     "sourceCommit": os.environ["ACTUAL_COMMIT"],
+    "localPatchSetSha256": os.environ["PANVK_PATCHSET_SHA256"],
+    "localPatchFile": "panvk-source-patches.diff",
     "mesaVersion": os.environ["MESA_VERSION"],
     "androidApiTarget": 28,
     "abi": "arm64-v8a",
