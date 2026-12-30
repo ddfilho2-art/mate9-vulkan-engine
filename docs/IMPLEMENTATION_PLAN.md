@@ -19,7 +19,9 @@ This raw DMA-BUF-to-`VkBuffer` test deliberately bypasses Android AHB image-impo
 
 New side-by-side package: `com.ddfilho2.mate9vulkan.surfaceprobe.round3`; app label: `Mate 9 Vulkan - Diagnóstico 3`. The round2 APK/data remain untouched; import the same pinned `libvulkan_panfrost.so` into round3 once.
 
-**Status:** source changes are prepared for build validation; handset execution is pending. No AHB image GPU-access fix is claimed.
+**Build validation — PASS.** Final source commit: `b8bfbe11572026d4bfcc442b2b90b5c5248653c5`. GitHub Actions run 191 / job 163340860696 completed successfully (`BUILD SUCCESSFUL`; PowerShell validation also passed). Package: `com.ddfilho2.mate9vulkan.surfaceprobe.round3`; app label: `Mate 9 Vulkan - Diagnóstico 3`. APK size: 357,842 bytes. APK SHA-256: `6e0eb61d23b012bc5e27933749f55358a698dc1dcc1de24bfa605db178c50b90`. Workflow artifact ID: `18249248521`. ZIP integrity passed; embedded `libmate9vk.so` is ELF64/AArch64 for Android API 28, NDK r29, with Kbase, AHB and PanVK JNI entrypoints.
+
+**Handset validation — PENDING.** Install the side-by-side round3 APK, import the unchanged pinned ICD into this app's private storage, run the full battery, and inspect the report's RGBA8 modifier list plus independent raw DMA-BUF-to-`VkBuffer` GPU-fill/readback result. The raw-buffer probe is diagnostic only; no AHB image GPU-access fix or WSI pass is claimed.
 
 ## Diagnostic round 2 — build and handset validation pending
 
