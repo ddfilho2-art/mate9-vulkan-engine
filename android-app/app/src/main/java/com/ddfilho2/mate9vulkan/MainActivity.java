@@ -53,6 +53,7 @@ public final class MainActivity extends Activity {
         System.loadLibrary("mate9vk");
     }
     private TextView reportView;
+    private TextView statusView;
     private SurfaceView surfacePreview;
     private volatile boolean surfaceAvailable;
     private volatile int surfaceWidth;
@@ -95,6 +96,12 @@ public final class MainActivity extends Activity {
         warning.setTextSize(13);
         warning.setPadding(0, dp(8), 0, dp(8));
         pageContent.addView(warning);
+
+        statusView = new TextView(this);
+        statusView.setText("Status da bateria: aguardando execução.");
+        statusView.setTextSize(13);
+        statusView.setPadding(0, dp(4), 0, dp(8));
+        pageContent.addView(statusView);
 
         TextView surfaceLabel = new TextView(this);
         surfaceLabel.setText("Prévia Android: imagem renderizada no PanVK offscreen e copiada para a Surface pela CPU. Não é VK_KHR_swapchain.");
@@ -140,9 +147,9 @@ public final class MainActivity extends Activity {
 
         addButton(pageContent, "Atualizar informações", v -> refresh());
         addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
-        addButton(pageContent, "Executar bateria de testes", v -> runSelfTests());
-        addButton(pageContent, "Testar apresentação Android (300 frames)", v -> runSurfacePresentationTest());
-        addButton(pageContent, "Testar AHardwareBuffer + importação PanVK", v -> runAhbImportProbe());
+        addButton(pageContent, "BATERIA COMPLETA: Kbase + PanVK + AHB (3 ciclos)", v -> runSelfTests());
+        addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
+        addButton(pageContent, "Teste isolado: AHardwareBuffer", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
         addButton(pageContent, "Copiar relatório", v -> copyReport());
         addButton(pageContent, "Compartilhar relatório", v -> shareReport());
@@ -448,14 +455,21 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void setTestStatus(String status) {
+        runOnUiThread(() -> {
+            if (statusView != null) statusView.setText("Status da bateria: " + status);
+        });
+    }
+
     private void runSelfTests() {
         if (nativeTestsRunning) {
             Toast.makeText(this, "Já existe um teste PanVK em execução.", Toast.LENGTH_LONG).show();
             return;
         }
         nativeTestsRunning = true;
-        Toast.makeText(this, "Executando testes do motor, sem jogos ou emuladores.",
-                Toast.LENGTH_SHORT).show();
+        setTestStatus("iniciando consulta Kbase e testes Vulkan...");
+        Toast.makeText(this, "Iniciando bateria completa. Mantenha o aplicativo em primeiro plano.",
+                Toast.LENGTH_LONG).show();
 
         new Thread(() -> {
             StringBuilder tests = new StringBuilder();
@@ -545,6 +559,44 @@ public final class MainActivity extends Activity {
                     tests.append("FAIL: chamada JNI do teste Vulkan: ")
                             .append(describe(error)).append('\n');
                 }
+                // AHB is independent from compute/offscreen. Run every cycle even
+                // after a previous AHB failure to capture recovery/repeatability.
+                tests.append("\n\n============================================================\n");
+                tests.append("MATE 9 EXTENDED AHB GPU ACCESS BATTERY\n");
+                tests.append("============================================================\n");
+                int ahbPassed = 0;
+                int ahbFailed = 0;
+                final int ahbCycles = 3;
+                for (int cycle = 1; cycle <= ahbCycles; cycle++) {
+                    setTestStatus("AHardwareBuffer GPU/readback — ciclo " + cycle + "/" + ahbCycles);
+                    tests.append("\n--- AHB ALLOCATION / IMPORT / GPU ROUNDTRIP ")
+                            .append(cycle).append("/").append(ahbCycles).append(" ---\n");
+                    try {
+                        String ahbResult = nativeProbeAhb(driver.getAbsolutePath());
+                        tests.append(ahbResult);
+                        boolean cyclePass = ahbResult.contains("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS")
+                                && ahbResult.contains("AHB GPU WRITE/CPU READBACK RESULT: PASS")
+                                && ahbResult.contains("5/5 cycles, 25/25 pixels");
+                        if (cyclePass) {
+                            ahbPassed++;
+                            tests.append("PASS: AHB allocation/import/GPU readback cycle ")
+                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
+                        } else {
+                            ahbFailed++;
+                            tests.append("FAIL: AHB allocation/import/GPU readback cycle ")
+                                    .append(cycle).append("/").append(ahbCycles).append(".\n");
+                        }
+                    } catch (Throwable error) {
+                        ahbFailed++;
+                        tests.append("FAIL: AHB cycle ").append(cycle).append(": ")
+                                .append(describe(error)).append('\n');
+                    }
+                }
+                tests.append("\nAHB BATTERY SUMMARY: ").append(ahbPassed).append("/")
+                        .append(ahbCycles).append(" cycles passed; ")
+                        .append(ahbFailed).append(" failed.\n");
+                tests.append("Each successful cycle validates five GPU clears and 25 CPU-readback sample pixels.\n");
+                tests.append("Surface presentation remains a separate final-stage test because its BufferQueue lifecycle is intermittent.\n");
                 long stabilityElapsedMs = (System.nanoTime() - stabilityStartNanos) / 1000000L;
                 long pssAfterKb = android.os.Debug.getPss();
                 long nativeHeapAfterBytes = android.os.Debug.getNativeHeapAllocatedSize();
@@ -570,7 +622,8 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 appendReport(tests.toString());
                 nativeTestsRunning = false;
-                Toast.makeText(this, "Bateria de testes concluída. Salve o TXT.",
+                if (statusView != null) statusView.setText("Status da bateria: concluída. Consulte o resumo AHB no relatório.");
+                Toast.makeText(this, "Bateria completa concluída. Salve o relatório TXT.",
                         Toast.LENGTH_LONG).show();
             });
         }, "mate9-engine-selftest").start();
