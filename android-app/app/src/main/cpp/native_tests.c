@@ -897,9 +897,12 @@ run_ahb_blob_buffer_case(
     int outcome=-1;
 
     VkBuffer ahb_buffer=VK_NULL_HANDLE;
+    VkBuffer gpu_read_buffer=VK_NULL_HANDLE;
     VkBuffer staging_buffer=VK_NULL_HANDLE;
     VkDeviceMemory ahb_memory=VK_NULL_HANDLE;
+    VkDeviceMemory gpu_read_memory=VK_NULL_HANDLE;
     VkDeviceMemory staging_memory=VK_NULL_HANDLE;
+    AHardwareBuffer *gpu_read_ahb=NULL;
     VkCommandPool pool=VK_NULL_HANDLE;
     VkCommandBuffer cmd=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
@@ -1018,6 +1021,80 @@ run_ahb_blob_buffer_case(
         goto done;
     }
     reportf("PASS: AHB BLOB VkBuffer memory bound at offset 0.\n");
+
+    /* Separate fresh BLOB allocation for the CPU->GPU read direction. A failed
+     * write job on the first object cannot contaminate queue ownership for this
+     * independent direction. */
+    AHardwareBuffer_Desc gpu_read_desc=desc;
+    ar=AHardwareBuffer_allocate(&gpu_read_desc,&gpu_read_ahb);
+    if(ar!=0 || !gpu_read_ahb) {
+        reportf("BLOCKED: second AHardwareBuffer_allocate(BLOB,GPU_DATA_BUFFER) for GPU-read direction returned %d.\n",ar);
+        outcome=0;
+        goto done;
+    }
+    AHardwareBuffer_Desc gpu_read_actual={0};
+    AHardwareBuffer_describe(gpu_read_ahb,&gpu_read_actual);
+    reportf("AHB BLOB GPU-read allocation: width=%u height=%u layers=%u format=0x%x stride=%u usage=0x%llx.\n",
+            gpu_read_actual.width,gpu_read_actual.height,gpu_read_actual.layers,
+            gpu_read_actual.format,gpu_read_actual.stride,
+            (unsigned long long)gpu_read_actual.usage);
+    if(gpu_read_actual.width!=byte_size || gpu_read_actual.height!=1
+       || gpu_read_actual.layers!=1 || gpu_read_actual.format!=AHARDWAREBUFFER_FORMAT_BLOB
+       || !(gpu_read_actual.usage&AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER)) {
+        reportf("BLOCKED: second AHB BLOB descriptor incompatible with GPU-read direction.\n");
+        outcome=0;
+        goto done;
+    }
+    report_ahb_native_handle_layout(icd_library,gpu_read_ahb);
+    VkAndroidHardwareBufferPropertiesANDROID gpu_read_props={
+        .sType=VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID
+    };
+    vr=get_ahb_properties(device,gpu_read_ahb,&gpu_read_props);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkGetAndroidHardwareBufferPropertiesANDROID(second BLOB): %s (%d).\n",
+                vk_result_name(vr),vr);
+        goto done;
+    }
+    VkBufferCreateInfo gpu_read_buffer_info=buffer_info;
+    vr=create_buffer(device,&gpu_read_buffer_info,NULL,&gpu_read_buffer);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkCreateBuffer(second AHB BLOB): %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkMemoryRequirements gpu_read_req={0};
+    get_buffer_requirements(device,gpu_read_buffer,&gpu_read_req);
+    uint32_t gpu_read_compatible=gpu_read_req.memoryTypeBits&gpu_read_props.memoryTypeBits;
+    uint32_t gpu_read_type=UINT32_MAX;
+    for(uint32_t i=0;i<32;i++) if(gpu_read_compatible&(1u<<i)) { gpu_read_type=i; break; }
+    reportf("AHB BLOB GPU-read buffer requirements: size=%llu alignment=%llu reqBits=0x%x AHBbits=0x%x compatible=0x%x.\n",
+            (unsigned long long)gpu_read_req.size,(unsigned long long)gpu_read_req.alignment,
+            gpu_read_req.memoryTypeBits,gpu_read_props.memoryTypeBits,gpu_read_compatible);
+    if(gpu_read_type==UINT32_MAX || gpu_read_props.allocationSize<byte_size) {
+        reportf("BLOCKED: second AHB BLOB has no compatible memory type or insufficient size.\n");
+        outcome=0;
+        goto done;
+    }
+    VkImportAndroidHardwareBufferInfoANDROID gpu_read_import={
+        .sType=VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+        .buffer=gpu_read_ahb
+    };
+    VkMemoryAllocateInfo gpu_read_alloc={
+        .sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext=&gpu_read_import,
+        .allocationSize=gpu_read_props.allocationSize,
+        .memoryTypeIndex=gpu_read_type
+    };
+    vr=allocate_memory(device,&gpu_read_alloc,NULL,&gpu_read_memory);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkAllocateMemory(second AHB BLOB): %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    vr=bind_buffer_memory(device,gpu_read_buffer,gpu_read_memory,0);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkBindBufferMemory(second AHB BLOB): %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    reportf("PASS: second independent AHB BLOB was imported and bound for CPU->GPU read direction.\n");
 
     VkBufferCreateInfo staging_info={
         .sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -1279,9 +1356,9 @@ run_ahb_blob_buffer_case(
 
     /* Direction B: CPU writes a nontrivial byte sequence, GPU copies it into a normal
      * HOST_VISIBLE buffer. This proves GPU reads the AHB, not only that it can import it. */
-    vr=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,-1,NULL,&ahb_cpu);
+    vr=AHardwareBuffer_lock(gpu_read_ahb,AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,-1,NULL,&ahb_cpu);
     if(vr!=0 || !ahb_cpu) {
-        reportf("FAIL: AHB BLOB CPU pattern lock returned %d.\n",vr);
+        reportf("FAIL: second AHB BLOB CPU pattern lock returned %d.\n",vr);
         goto done;
     }
     ahb_cpu_locked=1;
@@ -1330,12 +1407,12 @@ run_ahb_blob_buffer_case(
         .srcAccessMask=0,.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
         .dstQueueFamilyIndex=queue_family,
-        .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
+        .buffer=gpu_read_buffer,.offset=0,.size=VK_WHOLE_SIZE
     };
     barrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
             0,0,NULL,1,&acquire_read,0,NULL);
     VkBufferCopy copy_region={.srcOffset=0,.dstOffset=0,.size=byte_size};
-    copy_buffer(cmd,ahb_buffer,staging_buffer,1,&copy_region);
+    copy_buffer(cmd,gpu_read_buffer,staging_buffer,1,&copy_region);
     VkBufferMemoryBarrier staging_host_barrier={
         .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1351,7 +1428,7 @@ run_ahb_blob_buffer_case(
         .srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT,.dstAccessMask=0,
         .srcQueueFamilyIndex=queue_family,
         .dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
-        .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
+        .buffer=gpu_read_buffer,.offset=0,.size=VK_WHOLE_SIZE
     };
     barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
             0,0,NULL,1,&release_read,0,NULL);
@@ -1413,10 +1490,13 @@ done:
     if(fence!=VK_NULL_HANDLE && destroy_fence) destroy_fence(device,fence,NULL);
     if(pool!=VK_NULL_HANDLE && destroy_pool) destroy_pool(device,pool,NULL);
     if(staging_buffer!=VK_NULL_HANDLE && destroy_buffer) destroy_buffer(device,staging_buffer,NULL);
+    if(gpu_read_buffer!=VK_NULL_HANDLE && destroy_buffer) destroy_buffer(device,gpu_read_buffer,NULL);
     if(ahb_buffer!=VK_NULL_HANDLE && destroy_buffer) destroy_buffer(device,ahb_buffer,NULL);
     if(staging_memory!=VK_NULL_HANDLE && free_memory) free_memory(device,staging_memory,NULL);
+    if(gpu_read_memory!=VK_NULL_HANDLE && free_memory) free_memory(device,gpu_read_memory,NULL);
     if(ahb_memory!=VK_NULL_HANDLE && free_memory) free_memory(device,ahb_memory,NULL);
     if(device!=VK_NULL_HANDLE && destroy_device) destroy_device(device,NULL);
+    if(gpu_read_ahb) AHardwareBuffer_release(gpu_read_ahb);
     AHardwareBuffer_release(ahb);
 
     int passed=gpu_write_pass && gpu_read_pass;
