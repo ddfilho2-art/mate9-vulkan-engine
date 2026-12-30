@@ -5,6 +5,7 @@ on:
     branches: ["main", "bringup/**"]
     paths:
       - "scripts/build-panvk-driver-api28.sh"
+      - "patches/panvk/**"
       - "sources.lock.json"
       - ".github/workflows/build-panvk-driver-api28.yml"
   workflow_dispatch:
@@ -31,6 +32,19 @@ jobs:
           repository: JimVulkan/mali-panvk
           ref: f43437501d8cd8c0733327adaf87d818d86ce64b
           path: work/panvk
+
+      - name: Apply Mate 9 synchronous Kbase fault-report patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH="$GITHUB_WORKSPACE/patches/panvk/kbase-sync-job-fault-report.patch"
+          git -C work/panvk apply --check "$PATCH"
+          git -C work/panvk apply "$PATCH"
+          git -C work/panvk diff --check
+          echo "Pinned PanVK source:"
+          git -C work/panvk rev-parse HEAD
+          echo "Applied diagnostic source patch:"
+          git -C work/panvk diff --stat
 
       - name: Install LLVM 20 and build dependencies
         shell: bash
