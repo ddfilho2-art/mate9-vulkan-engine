@@ -2,11 +2,13 @@ diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/j
 index 0000000..0000000 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
-@@ -84,9 +84,14 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
+@@ -84,10 +84,14 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
           unsigned k = 0;
           util_dynarray_foreach(&batch->jobs, void *, job) {
              const uint32_t *w = *job;
 -            mesa_loge("panvk: batch %u job %u: status 0x%x type %u index %u deps %u,%u "
+-                      "fault 0x%" PRIx64, b, k, w[0], (w[4] >> 1) & 0x7f, w[4] >> 16,
+-                      w[5] & 0xffff, w[5] >> 16, (uint64_t)w[2] | ((uint64_t)w[3] << 32));
 +            mesa_loge("panvk: batch %u job %u jc=%p: status 0x%x type %u index %u deps %u,%u "
 +                      "header=%08x,%08x,%08x,%08x,%08x,%08x fault 0x%" PRIx64,
 +                      b, k, *job, w[0], (w[4] >> 1) & 0x7f, w[4] >> 16,
