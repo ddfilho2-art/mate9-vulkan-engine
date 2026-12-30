@@ -590,11 +590,15 @@ static int run_ahb_gpu_write_readback(
         }
         const uint8_t *cpu_bytes=(const uint8_t *)cpu;
         size_t cpu_bad_pixels=0, first_cpu_bad=SIZE_MAX;
+        uint8_t first_cpu_rgba[4]={0,0,0,0};
         for(uint32_t y=0;y<desc->height;y++) {
             for(uint32_t x=0;x<desc->width;x++) {
                 const uint8_t *px=cpu_bytes+((size_t)y*desc->stride+x)*4u;
                 if(memcmp(px,expected[n],4u)!=0) {
-                    if(first_cpu_bad==SIZE_MAX) first_cpu_bad=(size_t)y*desc->width+x;
+                    if(first_cpu_bad==SIZE_MAX) {
+                        first_cpu_bad=(size_t)y*desc->width+x;
+                        memcpy(first_cpu_rgba,px,4u);
+                    }
                     cpu_bad_pixels++;
                 }
             }
@@ -607,11 +611,11 @@ static int run_ahb_gpu_write_readback(
         if(cpu_bad_pixels) {
             const uint32_t first_x=(uint32_t)(first_cpu_bad%desc->width);
             const uint32_t first_y=(uint32_t)(first_cpu_bad/desc->width);
-            const uint8_t *first_px=cpu_bytes+((size_t)first_y*desc->stride+first_x)*4u;
             reportf("FAIL: AHB direct CPU %s readback mismatches=%llu/%llu first=(%u,%u) RGBA=(%u,%u,%u,%u).\n",
                     names[n],(unsigned long long)cpu_bad_pixels,
                     (unsigned long long)((size_t)desc->width*desc->height),
-                    first_x,first_y,first_px[0],first_px[1],first_px[2],first_px[3]);
+                    first_x,first_y,first_cpu_rgba[0],first_cpu_rgba[1],
+                    first_cpu_rgba[2],first_cpu_rgba[3]);
             cpu_all=0;
         } else {
             reportf("PASS: AHB direct CPU %s readback matched every pixel.\n",names[n]);
@@ -754,8 +758,8 @@ run_ahb_blob_buffer_case(
         PFN_vkGetDeviceProcAddr get_device_proc_addr,
         PFN_vkGetPhysicalDeviceExternalBufferProperties get_external_buffer_properties,
         PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
-        VkPhysicalDevice physical, uint32_t queue_family, uint32_t byte_size,
-        uint32_t case_index)
+        VkPhysicalDevice physical, uint32_t queue_family, void *icd_library,
+        uint32_t byte_size, uint32_t case_index)
 {
     reportf("\n--- AHB BLOB GPU BUFFER CASE %u: %u bytes ---\n",case_index,byte_size);
     if(!create_device_fn || !get_device_proc_addr || !get_external_buffer_properties
@@ -796,7 +800,7 @@ run_ahb_blob_buffer_case(
         AHardwareBuffer_release(ahb);
         return 0;
     }
-    report_ahb_native_handle_layout(NULL,ahb);
+    report_ahb_native_handle_layout(icd_library,ahb);
 
     const char *enabled_extensions[]={
         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
@@ -850,7 +854,7 @@ run_ahb_blob_buffer_case(
     PFN_vkResetFences reset_fence=(PFN_vkResetFences)get_device_proc_addr(device,"vkResetFences");
     PFN_vkDestroyFence destroy_fence=(PFN_vkDestroyFence)get_device_proc_addr(device,"vkDestroyFence");
     PFN_vkDeviceWaitIdle wait_idle=(PFN_vkDeviceWaitIdle)get_device_proc_addr(device,"vkDeviceWaitIdle");
-    VkResult outcome=-1;
+    int outcome=-1;
 
     VkBuffer ahb_buffer=VK_NULL_HANDLE;
     VkBuffer staging_buffer=VK_NULL_HANDLE;
@@ -1300,12 +1304,17 @@ done:
     AHardwareBuffer_release(ahb);
 
     int passed=gpu_write_pass && gpu_read_pass;
-    if(passed)
+    if(passed) {
         reportf("AHB BLOB BUFFER CASE RESULT: PASS (GPU write and GPU read independently verified).\n");
-    else
-        reportf("AHB BLOB BUFFER CASE RESULT: FAIL (GPU write=%s, GPU read=%s).\n",
-                gpu_write_pass?"PASS":"FAIL",gpu_read_pass?"PASS":"FAIL");
-    return passed;
+        return 1;
+    }
+    if(outcome==0) {
+        reportf("AHB BLOB BUFFER CASE RESULT: BLOCKED (API/format/driver prerequisite unavailable).\n");
+        return 0;
+    }
+    reportf("AHB BLOB BUFFER CASE RESULT: FAIL (GPU write=%s, GPU read=%s).\n",
+            gpu_write_pass?"PASS":"FAIL",gpu_read_pass?"PASS":"FAIL");
+    return -1;
 }
 
 static void
@@ -1314,7 +1323,7 @@ run_ahb_blob_buffer_battery(
         PFN_vkGetDeviceProcAddr get_device_proc_addr,
         PFN_vkGetPhysicalDeviceExternalBufferProperties get_external_buffer_properties,
         PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
-        VkPhysicalDevice physical, uint32_t queue_family)
+        VkPhysicalDevice physical, uint32_t queue_family, void *icd_library)
 {
     const uint32_t sizes[]={64u*1024u,256u*1024u,1024u*1024u};
     uint32_t passed=0,failed=0,blocked=0;
@@ -1325,8 +1334,9 @@ run_ahb_blob_buffer_battery(
     for(uint32_t i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++) {
         int result=run_ahb_blob_buffer_case(create_device_fn,get_device_proc_addr,
                 get_external_buffer_properties,get_memory_properties,
-                physical,queue_family,sizes[i],i+1);
-        if(result) passed++;
+                physical,queue_family,icd_library,sizes[i],i+1);
+        if(result>0) passed++;
+        else if(result==0) blocked++;
         else failed++;
     }
     reportf("AHB BLOB BUFFER BATTERY SUMMARY: %u/%u passed; %u failed; %u blocked.\n",
@@ -2146,7 +2156,7 @@ ahb_probe_cleanup:
                         instance, "vkGetPhysicalDeviceMemoryProperties");
         run_ahb_blob_buffer_battery(
                 create_device, get_device_proc_addr, get_external_buffer_properties,
-                get_memory_properties, physicals[0], queue_family);
+                get_memory_properties, physicals[0], queue_family, library);
     }
     if (instance != VK_NULL_HANDLE && destroy_instance) destroy_instance(instance, NULL);
     if (ahb != NULL) AHardwareBuffer_release(ahb);
