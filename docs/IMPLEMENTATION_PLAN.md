@@ -146,7 +146,7 @@ Sequence:
 
 The Surface CPU-copy test remains a separate button for now. It has an intermittent BufferQueue teardown / `EINVAL` problem and must not terminate or contaminate the deterministic compute/AHB suite. A lifecycle-safe cancel/join fix and repeat-present matrix will be a separate stage before adding it to the automatic suite. The suite does not claim a Vulkan swapchain.
 
-**Current status:** implementation committed in branch `bringup/mate9-android-wsi`; APK build and Mate 9 execution are pending. Do not mark GPU/AHB access as PASS merely because compilation succeeds. The previous Gate 5B-1 allocation/import/bind handset evidence remains PASS, but the new five-color GPU write/readback sub-gate requires a new report from the Mate 9.
+**Current status:** consolidated battery source/build commit `7ea3e20c5dda058a790905018fdbe9f3abf5cbb1`; GitHub Actions APK build **PASS** (run 177, job completed successfully). APK SHA-256: `d65290cff2cd1e57142057ae6480222f95f58a3e175b4ed75f672e7cedb7f5b9`. Package ID: `com.ddfilho2.mate9vulkan.surfaceprobe.fullsuite`; app label: `Mate 9 Vulkan - Bateria completa`. Native library is ELF64/AArch64 for Android API 28 (NDK r29); JNI exports Kbase, AHB and PanVK self-test entrypoints. **Mate 9 execution of the new GPU-write/readback suite: PENDING.** Do not mark GPU/AHB access as PASS merely because compilation succeeds. The previous Gate 5B-1 allocation/import/bind handset evidence remains PASS, but the new five-color GPU write/readback sub-gate requires a new report from the Mate 9.
 
 ## Gate 5 — Native Android Vulkan WSI / swapchain
 
