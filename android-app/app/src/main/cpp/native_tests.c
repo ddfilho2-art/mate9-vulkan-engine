@@ -1382,6 +1382,48 @@ run_ahb_blob_buffer_case(
         reportf("FAIL: AHB BLOB CPU pattern unlock returned %d.\n",ar);
         goto done;
     }
+    /* Verify the CPU-produced source pattern before asking the GPU to read it.
+     * This makes a later GPU-copy mismatch attributable to the GPU/import path,
+     * rather than an unverified CPU write or mapper operation. */
+    vr=AHardwareBuffer_lock(gpu_read_ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,
+            -1,NULL,&ahb_cpu);
+    if(vr!=0 || !ahb_cpu) {
+        reportf("FAIL: second AHB BLOB CPU preflight-read lock returned %d.\n",vr);
+        goto done;
+    }
+    ahb_cpu_locked=1;
+    locked_ahb=gpu_read_ahb;
+    size_t cpu_preflight_bad=0,cpu_preflight_first=SIZE_MAX;
+    uint8_t cpu_preflight_observed=0;
+    const uint8_t *cpu_preflight_bytes=(const uint8_t *)ahb_cpu;
+    for(uint32_t i=0;i<byte_size;i++) {
+        uint8_t expected=(uint8_t)((i*37u+(i>>8)+0x29u)&0xffu);
+        if(cpu_preflight_bytes[i]!=expected) {
+            if(cpu_preflight_first==SIZE_MAX) {
+                cpu_preflight_first=i;
+                cpu_preflight_observed=cpu_preflight_bytes[i];
+            }
+            cpu_preflight_bad++;
+        }
+    }
+    ar=AHardwareBuffer_unlock(locked_ahb,NULL);
+    ahb_cpu_locked=0;
+    locked_ahb=NULL;
+    ahb_cpu=NULL;
+    if(ar!=0) {
+        reportf("FAIL: second AHB BLOB CPU preflight-read unlock returned %d.\n",ar);
+        goto done;
+    }
+    reportf("AHB BLOB CPU WRITE -> CPU READ PREFLIGHT: %s; badBytes=%llu/%u.\n",
+            cpu_preflight_bad?"FAIL":"PASS",
+            (unsigned long long)cpu_preflight_bad,byte_size);
+    if(cpu_preflight_bad) {
+        reportf("AHB BLOB CPU preflight first mismatch: offset=%llu expected=%02x observed=%02x; GPU-read direction skipped to avoid misattribution.\n",
+                (unsigned long long)cpu_preflight_first,
+                (unsigned)((cpu_preflight_first*37u+(cpu_preflight_first>>8)+0x29u)&0xffu),
+                cpu_preflight_observed);
+        goto done;
+    }
     memset(staging_map,0xcd,byte_size);
     if(!(staging_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
         VkMappedMemoryRange flush_range={
