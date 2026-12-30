@@ -257,6 +257,111 @@ static const char *vk_result_name(VkResult result) {
     }
 }
 
+
+/* Five GPU -> Android AHardwareBuffer -> CPU roundtrips with explicit
+ * FOREIGN ownership transfer and fence completion on every iteration. */
+static int run_ahb_gpu_write_readback(VkDevice device, PFN_vkGetDeviceProcAddr gdpa,
+                                      VkImage image, AHardwareBuffer *ahb,
+                                      const AHardwareBuffer_Desc *desc,
+                                      uint32_t queue_family) {
+    PFN_vkGetDeviceQueue get_queue=(PFN_vkGetDeviceQueue)gdpa(device,"vkGetDeviceQueue");
+    PFN_vkCreateCommandPool create_pool=(PFN_vkCreateCommandPool)gdpa(device,"vkCreateCommandPool");
+    PFN_vkDestroyCommandPool destroy_pool=(PFN_vkDestroyCommandPool)gdpa(device,"vkDestroyCommandPool");
+    PFN_vkAllocateCommandBuffers alloc=(PFN_vkAllocateCommandBuffers)gdpa(device,"vkAllocateCommandBuffers");
+    PFN_vkResetCommandBuffer reset_cmd=(PFN_vkResetCommandBuffer)gdpa(device,"vkResetCommandBuffer");
+    PFN_vkBeginCommandBuffer begin_cmd=(PFN_vkBeginCommandBuffer)gdpa(device,"vkBeginCommandBuffer");
+    PFN_vkEndCommandBuffer end_cmd=(PFN_vkEndCommandBuffer)gdpa(device,"vkEndCommandBuffer");
+    PFN_vkCmdPipelineBarrier barrier=(PFN_vkCmdPipelineBarrier)gdpa(device,"vkCmdPipelineBarrier");
+    PFN_vkCmdClearColorImage clear=(PFN_vkCmdClearColorImage)gdpa(device,"vkCmdClearColorImage");
+    PFN_vkQueueSubmit submit=(PFN_vkQueueSubmit)gdpa(device,"vkQueueSubmit");
+    PFN_vkCreateFence create_fence=(PFN_vkCreateFence)gdpa(device,"vkCreateFence");
+    PFN_vkWaitForFences wait_fence=(PFN_vkWaitForFences)gdpa(device,"vkWaitForFences");
+    PFN_vkResetFences reset_fence=(PFN_vkResetFences)gdpa(device,"vkResetFences");
+    PFN_vkDestroyFence destroy_fence=(PFN_vkDestroyFence)gdpa(device,"vkDestroyFence");
+    PFN_vkDeviceWaitIdle wait_idle=(PFN_vkDeviceWaitIdle)gdpa(device,"vkDeviceWaitIdle");
+    if(!get_queue||!create_pool||!destroy_pool||!alloc||!reset_cmd||!begin_cmd||!end_cmd
+       ||!barrier||!clear||!submit||!create_fence||!wait_fence||!reset_fence||!destroy_fence){
+        reportf("FAIL: missing Vulkan entrypoint in AHB GPU roundtrip.\n"); return 0;
+    }
+    VkQueue queue=VK_NULL_HANDLE; get_queue(device,queue_family,0,&queue);
+    if(queue==VK_NULL_HANDLE){reportf("FAIL: AHB graphics queue is NULL.\n");return 0;}
+    VkCommandPool pool=VK_NULL_HANDLE; VkCommandBuffer cmd=VK_NULL_HANDLE; VkFence fence=VK_NULL_HANDLE;
+    int ok=0;
+    VkCommandPoolCreateInfo pci={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,.queueFamilyIndex=queue_family};
+    VkResult vr=create_pool(device,&pci,NULL,&pool);
+    if(vr!=VK_SUCCESS){reportf("FAIL: AHB create command pool: %s (%d).\n",vk_result_name(vr),vr);goto done;}
+    VkCommandBufferAllocateInfo cai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};
+    vr=alloc(device,&cai,&cmd);
+    if(vr!=VK_SUCCESS){reportf("FAIL: AHB allocate command buffer: %s (%d).\n",vk_result_name(vr),vr);goto done;}
+    VkFenceCreateInfo fci={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    vr=create_fence(device,&fci,NULL,&fence);
+    if(vr!=VK_SUCCESS){reportf("FAIL: AHB create fence: %s (%d).\n",vk_result_name(vr),vr);goto done;}
+
+    static const float rgba[5][4]={{0,1,0,1},{1,0,0,1},{0,0,1,1},{1,1,1,1},{0,0,0,1}};
+    static const uint8_t expected[5][4]={{0,255,0,255},{255,0,0,255},{0,0,255,255},{255,255,255,255},{0,0,0,255}};
+    static const char *names[5]={"GREEN","RED","BLUE","WHITE","BLACK"};
+    VkImageSubresourceRange range={.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT,.baseMipLevel=0,
+        .levelCount=1,.baseArrayLayer=0,.layerCount=1};
+    reportf("AHB GPU access stress: 5 clear/ownership/fence/CPU-readback cycles.\n");
+    for(uint32_t n=0;n<5;n++){
+        vr=reset_cmd(cmd,0);
+        if(vr!=VK_SUCCESS){reportf("FAIL: reset command buffer cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
+        if(n){vr=reset_fence(device,1,&fence);if(vr!=VK_SUCCESS){reportf("FAIL: reset fence cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}}
+        VkCommandBufferBeginInfo bi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        vr=begin_cmd(cmd,&bi);
+        if(vr!=VK_SUCCESS){reportf("FAIL: begin command buffer cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
+        VkImageMemoryBarrier acquire={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask=0,.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout=n?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,.dstQueueFamilyIndex=queue_family,
+            .image=image,.subresourceRange=range};
+        barrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,0,NULL,0,NULL,1,&acquire);
+        VkClearColorValue color; memcpy(color.float32,rgba[n],sizeof(rgba[n]));
+        clear(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&color,1,&range);
+        VkImageMemoryBarrier release={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=0,
+            .oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,.newLayout=VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex=queue_family,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
+            .image=image,.subresourceRange=range};
+        barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            0,0,NULL,0,NULL,1,&release);
+        vr=end_cmd(cmd);
+        if(vr!=VK_SUCCESS){reportf("FAIL: end command buffer cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
+        VkSubmitInfo si={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd};
+        vr=submit(queue,1,&si,fence);
+        if(vr!=VK_SUCCESS){reportf("FAIL: AHB queue submit cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
+        vr=wait_fence(device,1,&fence,VK_TRUE,10000000000ULL);
+        if(vr!=VK_SUCCESS){reportf("FAIL: AHB GPU fence cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
+        void *cpu=NULL;
+        int ar=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,NULL,&cpu);
+        if(ar||!cpu){reportf("FAIL: AHB CPU read lock cycle %u returned %d.\n",n+1,ar);goto done;}
+        const uint32_t xs[5]={0,desc->width/2u,desc->width-1u,0,desc->width-1u};
+        const uint32_t ys[5]={0,desc->height/2u,0,desc->height-1u,desc->height-1u};
+        uint8_t observed[5][4]; int match=1;
+        for(uint32_t p=0;p<5;p++){
+            const uint8_t *pixel=(const uint8_t*)cpu+((size_t)ys[p]*desc->stride+xs[p])*4u;
+            memcpy(observed[p],pixel,4u); if(memcmp(observed[p],expected[n],4u))match=0;
+        }
+        ar=AHardwareBuffer_unlock(ahb,NULL);
+        if(ar){reportf("FAIL: AHB CPU unlock cycle %u returned %d.\n",n+1,ar);goto done;}
+        if(!match){reportf("FAIL: AHB GPU %s readback center=(%u,%u,%u,%u), expected=(%u,%u,%u,%u).\n",
+            names[n],observed[1][0],observed[1][1],observed[1][2],observed[1][3],
+            expected[n][0],expected[n][1],expected[n][2],expected[n][3]);goto done;}
+        reportf("PASS: AHB GPU %s clear/readback cycle %u/5; five sample pixels matched.\n",names[n],n+1);
+    }
+    reportf("AHB GPU WRITE/CPU READBACK RESULT: PASS (5/5 cycles, 25/25 pixels).\n"); ok=1;
+done:
+    if(wait_idle)wait_idle(device);
+    if(fence!=VK_NULL_HANDLE)destroy_fence(device,fence,NULL);
+    if(pool!=VK_NULL_HANDLE)destroy_pool(device,pool,NULL);
+    return ok;
+}
+
 static void *load_symbol(void *library, const char *name) {
     dlerror();
     void *symbol = dlsym(library, name);
@@ -810,8 +915,12 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     }
     reportf("PASS: AHB CPU write/readback matched RGBA=(26,204,51,255).\n");
 
+    VkAndroidHardwareBufferFormatPropertiesANDROID ahb_format_properties = {
+        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID,
+    };
     VkAndroidHardwareBufferPropertiesANDROID ahb_properties = {
         .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
+        .pNext = &ahb_format_properties,
     };
     vk_result = get_ahb_properties(device, ahb, &ahb_properties);
     if (vk_result != VK_SUCCESS) {
@@ -822,6 +931,18 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     reportf("PASS: PanVK queried AHB properties: allocationSize=%llu memoryTypeBits=0x%x.\n",
             (unsigned long long)ahb_properties.allocationSize,
             ahb_properties.memoryTypeBits);
+    reportf("AHB Vulkan format properties: format=%d externalFormat=0x%llx formatFeatures=0x%x.\n",
+            (int)ahb_format_properties.format,
+            (unsigned long long)ahb_format_properties.externalFormat,
+            ahb_format_properties.formatFeatures);
+    if (ahb_format_properties.format != VK_FORMAT_R8G8B8A8_UNORM) {
+        reportf("BLOCKED: AHB Vulkan format is not RGBA8 UNORM; GPU write/readback cannot assume this format.\n");
+        goto ahb_probe_cleanup;
+    }
+    if ((ahb_format_properties.formatFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) == 0) {
+        reportf("BLOCKED: AHB RGBA8 does not advertise TRANSFER_DST; GPU clear/readback skipped.\n");
+        goto ahb_probe_cleanup;
+    }
     if (ahb_properties.allocationSize == 0 || ahb_properties.memoryTypeBits == 0) {
         reportf("FAIL: PanVK returned empty AHB allocation properties.\n");
         goto ahb_probe_cleanup;
@@ -841,7 +962,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -904,7 +1025,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
     reportf("PASS: AHB-backed VkImage memory bound successfully.\n");
-    reportf("AHB IMPORT PROBE RESULT: PASS\n");
+    if (!run_ahb_gpu_write_readback(device, get_device_proc_addr, image, ahb, &actual_desc, queue_family)) {
+        reportf("AHB GPU WRITE/CPU READBACK RESULT: FAIL\n");
+        goto ahb_probe_cleanup;
+    }
+    reportf("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS\n");
 
 ahb_probe_cleanup:
     if (device_created && device_wait_idle) device_wait_idle(device);
