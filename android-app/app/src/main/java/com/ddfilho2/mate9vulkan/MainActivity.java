@@ -509,6 +509,7 @@ public final class MainActivity extends Activity {
                 tests.append("BLOCKED: teste de abertura Kbase não executado.\n");
             }
 
+            setTestStatus("consultando Kbase JM / GET_GPUPROPS...");
             tests.append("\nCONSULTA OFICIAL KBASE JM / IDENTIFICAÇÃO DE GPU\n");
             try {
                 tests.append(nativeProbeKbase());
@@ -525,6 +526,7 @@ public final class MainActivity extends Activity {
                 long nativeHeapBeforeBytes = android.os.Debug.getNativeHeapAllocatedSize();
                 long stabilityStartNanos = System.nanoTime();
                 try {
+                    setTestStatus("PanVK compute + renderização offscreen — ciclo 1/2");
                     String firstCycle = nativeRunPanvkTests(driver.getAbsolutePath(), null, 0);
                     tests.append("\n--- PANVK INITIALIZATION CYCLE 1/2 ---\n");
                     tests.append(firstCycle);
@@ -539,6 +541,7 @@ public final class MainActivity extends Activity {
                             && !firstCycle.contains("MEM_FREE(");
 
                     if (firstCyclePass) {
+                        setTestStatus("PanVK compute + renderização offscreen — ciclo 2/2");
                         String secondCycle = nativeRunPanvkTests(driver.getAbsolutePath(), null, 0);
                         tests.append("\n--- PANVK INITIALIZATION CYCLE 2/2 (REOPEN / CLEANUP) ---\n");
                         tests.append(secondCycle);
@@ -833,6 +836,10 @@ public final class MainActivity extends Activity {
     }
 
     private void testKbase() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "A bateria completa já está em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
         StringBuilder result = new StringBuilder();
         result.append("\n\n============================================================\n");
         result.append("KBASE OPEN TEST - APP UID ").append(Process.myUid()).append('\n');
