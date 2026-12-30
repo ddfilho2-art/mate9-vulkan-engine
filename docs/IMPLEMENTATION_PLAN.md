@@ -2,6 +2,34 @@
 
 The project advances by evidence gates. A later gate cannot be marked passed because an earlier one merely compiled. Testing is performed by the APK itself, not by games or emulators.
 
+## Latest device retest — 2026-12-29 (22:23–22:24, -03:00)
+
+Device: Huawei Mate 9 MHA-AL00 / hi3660 / Mali-G71 MC8, Android 9 API 28, app UID 10209, package `com.ddfilho2.mate9vulkan.surfaceprobe.fullsuite`. ICD SHA-256 remains `30c5c5df37c14125bd790515af83ff5710db7a12a6f18f32ed1c8e71cb3b2b22`.
+
+- **Gate 0 / Kbase: PASS.** APK opened `/dev/mali0` O_RDONLY and O_RDWR. JM UAPI 11.10 negotiated; GET_GPUPROPS returned and parsed 711 bytes. GPU product ID `0x60a0`, raw ID `0x60a00002`, shader mask `0xff`.
+- **Gate 2 / direct ICD: PASS.** PanVK loaded in the app process and identified `PanVK-G71 MC8`, Vulkan API 1.3.370.
+- **Gate 3 / compute: PASS.** Two independent initialization/cleanup cycles, 300/300 submissions/fences each (600 total); exact readback `0x12345678` in both.
+- **Gate 4 / offscreen graphics: PASS.** Two cycles, 100/100 draws each (200 total); expected center `(26,204,51,255)` and background `(0,0,0,255)` matched.
+- **Gate 5B-1 / AHB allocation-import-bind: PASS.** Three independent cycles allocated 64x64 RGBA8 buffers (stride 64, usage `0x322`), verified initial CPU write/readback, obtained allocationSize 16384 and memoryTypeBits `0x3`, created the external VkImage, imported AHB memory and bound it.
+- **Gate 5B-2 / GPU write into imported AHB: FAIL, 0/3 cycles.** In all three independent cycles the first GPU GREEN clear did not change the center pixel: CPU readback remained `(26,204,51,255)` instead of `(0,255,0,255)`. Each cycle logs `AHB GPU WRITE/CPU READBACK RESULT: FAIL`.
+- Kbase/Mesa log: `atom 1 finished with event code 16386, not DONE`; `panvk: the kbase submission did not complete`; job diagnostic `status 0x0 type 9 index 1 deps 0,0 fault 0x0`. Decimal 16386 is `0x4002`, the Kbase `BASE_JD_EVENT_JOB_CANCELLED` software event. PanVK's queue callback reports the incomplete submission but this source revision still signals the associated synchronization objects; therefore a successful fence wait alone is not proof that the GPU command wrote the image. Job status 0 is consistent with a job that did not start, and fault address 0 does not establish an MMU/bus fault.
+- Mesa continues to report `ARM gralloc: unknown handle layout (2 fds, 61 ints, magic at 2, request format 0x1 stride 64); taken as linear`. The fallback parser could not identify this Huawei native-handle layout and selected a linear interpretation; that interpretation must be validated, not assumed. Reported allocation size (16384) equals 64x64x4 and is consistent with linear RGBA8, but is not by itself proof of the physical layout.
+- Stability suite elapsed 1327 ms; PSS delta +439 kB; native heap delta +6320 bytes. These memory deltas are informational only.
+- **Gate 5A / Surface CPU-copy and real VkSwapchainKHR: NOT RUN in this battery.** The report records Surface create/destroy lifecycle callbacks only. No Vulkan swapchain is claimed.
+
+### Gate 5B-2 diagnosis work before the next handset build
+
+The current failure is isolated to GPU execution/access against the imported AHB; Kbase identity, ICD/device creation, compute and ordinary offscreen drawing remain passing. Do not classify this as a confirmed Mali hardware fault or as a proven gralloc-layout fault yet.
+
+Next diagnostic build should:
+1. Add a control test that runs the same `vkCmdClearColorImage` meta path on an ordinary PanVK-owned image, so a general clear/fragment-job problem is separated from AHB-specific import/layout/ownership.
+2. Enable PanVK's supported `PANVK_DEBUG=trace,dump` (the driver parser supports `trace`, `dump`, `cs`, and `sync`); capture a substantially larger Mesa log. Keep `sync` optional because its fault path can abort.
+3. Query `VkAndroidHardwareBufferUsageANDROID` in the output pNext of `vkGetPhysicalDeviceImageFormatProperties2`, and compare required Android usage bits against the actual AHB descriptor before allocation/import.
+4. Record the dma-buf fd selected from the two-fd native handle, fd size, imported DRM modifier, stride/offset and `vkGetImageSubresourceLayout` results. The current ARM gralloc fallback does not recognize the handle and assumes linear.
+5. Separate queue ownership acquire, command execution, queue completion, foreign release and CPU lock/readback outcomes in the report. Do not treat fence signaling as proof of successful GPU execution when the Kbase submission callback reports `ok=false`.
+
+Do not proceed to Android Surface WSI or swapchain implementation until this GPU-write gate is explained and passes.
+
 ## Latest device evidence — 2026-12-29 (21:57, -03:00)
 
 Device: Huawei Mate 9 MHA-AL00, Kirin 960 / Mali-G71 MC8, Android 9 / API 28, app UID 10208. Candidate ICD SHA-256: `30c5c5df37c14125bd790515af83ff5710db7a12a6f18f32ed1c8e71cb3b2b22`.
@@ -146,7 +174,7 @@ Sequence:
 
 The Surface CPU-copy test remains a separate button for now. It has an intermittent BufferQueue teardown / `EINVAL` problem and must not terminate or contaminate the deterministic compute/AHB suite. A lifecycle-safe cancel/join fix and repeat-present matrix will be a separate stage before adding it to the automatic suite. The suite does not claim a Vulkan swapchain.
 
-**Current status:** consolidated battery source/build commit `7ea3e20c5dda058a790905018fdbe9f3abf5cbb1`; GitHub Actions APK build **PASS** (run 177, job completed successfully). APK SHA-256: `d65290cff2cd1e57142057ae6480222f95f58a3e175b4ed75f672e7cedb7f5b9`. Package ID: `com.ddfilho2.mate9vulkan.surfaceprobe.fullsuite`; app label: `Mate 9 Vulkan - Bateria completa`. Native library is ELF64/AArch64 for Android API 28 (NDK r29); JNI exports Kbase, AHB and PanVK self-test entrypoints. **Mate 9 execution of the new GPU-write/readback suite: PENDING.** Do not mark GPU/AHB access as PASS merely because compilation succeeds. The previous Gate 5B-1 allocation/import/bind handset evidence remains PASS, but the new five-color GPU write/readback sub-gate requires a new report from the Mate 9.
+**Current status:** consolidated battery source/build commit `7ea3e20c5dda058a790905018fdbe9f3abf5cbb1`; GitHub Actions APK build **PASS** (run 177, job completed successfully). APK SHA-256: `d65290cff2cd1e57142057ae6480222f95f58a3e175b4ed75f672e7cedb7f5b9`. Package ID: `com.ddfilho2.mate9vulkan.surfaceprobe.fullsuite`; app label: `Mate 9 Vulkan - Bateria completa`. Native library is ELF64/AArch64 for Android API 28 (NDK r29); JNI exports Kbase, AHB and PanVK self-test entrypoints. **Mate 9 execution of the new GPU-write/readback suite — FAIL (2026-12-29 22:24, app UID 10209):** all three AHB allocation/import/bind cycles passed, but the first GPU clear was cancelled and the CPU readback retained the initial CPU-written pixel in all three cycles. See the latest device retest section above. Gate 5B-2 remains blocked pending the control/trace/gralloc diagnosis.
 
 ## Gate 5 — Native Android Vulkan WSI / swapchain
 
