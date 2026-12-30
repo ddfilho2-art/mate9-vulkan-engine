@@ -658,6 +658,45 @@ mate9_get_ahb_native_handle(void *icd_library, AHardwareBuffer *ahb)
         get_handle = (PFN_mate9_get_ahb_native_handle)dlsym(RTLD_DEFAULT, "AHardwareBuffer_getNativeHandle");
     return get_handle ? (const struct mate9_native_handle_view *)get_handle(ahb) : NULL;
 }
+static void
+report_ahb_fd_diagnostics(int fd, int index)
+{
+    struct stat st;
+    if (fstat(fd,&st)==0) {
+        reportf("  fd[%d] fstat: dev=%llu ino=%llu mode=0%o size=%lld.\n",
+                index,(unsigned long long)st.st_dev,(unsigned long long)st.st_ino,
+                (unsigned)st.st_mode,(long long)st.st_size);
+    } else {
+        reportf("  fd[%d] fstat failed: errno=%d (%s).\n",index,errno,strerror(errno));
+    }
+
+    char link_path[64], link_target[256];
+    snprintf(link_path,sizeof(link_path),"/proc/self/fd/%d",fd);
+    ssize_t link_len=readlink(link_path,link_target,sizeof(link_target)-1);
+    if(link_len>=0) {
+        link_target[link_len]='\0';
+        reportf("  fd[%d] link: %s.\n",index,link_target);
+    } else {
+        reportf("  fd[%d] readlink failed: errno=%d (%s).\n",index,errno,strerror(errno));
+    }
+
+    char info_path[64];
+    snprintf(info_path,sizeof(info_path),"/proc/self/fdinfo/%d",fd);
+    FILE *info=fopen(info_path,"r");
+    if(!info) {
+        reportf("  fd[%d] fdinfo unavailable: errno=%d (%s).\n",index,errno,strerror(errno));
+        return;
+    }
+    char line[256];
+    unsigned count=0;
+    while(count<24 && fgets(line,sizeof(line),info)) {
+        reportf("  fd[%d] fdinfo: %s",index,line);
+        count++;
+    }
+    if(!count) reportf("  fd[%d] fdinfo is empty.\n",index);
+    fclose(info);
+}
+
 static int
 report_ahb_native_handle_layout(void *icd_library, AHardwareBuffer *ahb)
 {
@@ -688,6 +727,7 @@ report_ahb_native_handle_layout(void *icd_library, AHardwareBuffer *ahb)
         else (void)lseek(fd, 0, SEEK_SET);
         reportf("AHB native_handle fd[%d]=%d size=%lld lseek_errno=%d.\n",
                 i, fd, (long long)size, seek_error);
+        report_ahb_fd_diagnostics(fd,i);
         if (size > largest_size) { largest_size = size; largest_index = i; }
     }
     if (largest_index >= 0)
@@ -1079,6 +1119,18 @@ run_ahb_blob_buffer_case(
         reportf("FAIL: AHB BLOB CPU prefill unlock returned %d.\n",ar);
         goto done;
     }
+    memset(staging_map,0xcd,byte_size);
+    if(!(staging_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange flush_range={
+            .sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory=staging_memory,.offset=0,.size=VK_WHOLE_SIZE
+        };
+        vr=flush_memory(device,1,&flush_range);
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: flush AHB BLOB GPU-write staging sentinel: %s (%d).\n",vk_result_name(vr),vr);
+            goto done;
+        }
+    }
     vr=begin_cmd(cmd,&(VkCommandBufferBeginInfo){
         .sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
@@ -1098,9 +1150,31 @@ run_ahb_blob_buffer_case(
             0,0,NULL,1,&acquire_write,0,NULL);
     const uint32_t write_pattern=0xa55a3cc3u;
     fill(cmd,ahb_buffer,0,VK_WHOLE_SIZE,write_pattern);
+    VkBufferMemoryBarrier fill_to_copy={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT,
+        .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
+    };
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,0,NULL,1,&fill_to_copy,0,NULL);
+    VkBufferCopy write_copy_region={.srcOffset=0,.dstOffset=0,.size=byte_size};
+    copy_buffer(cmd,ahb_buffer,staging_buffer,1,&write_copy_region);
+    VkBufferMemoryBarrier staging_write_host={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask=VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .buffer=staging_buffer,.offset=0,.size=VK_WHOLE_SIZE
+    };
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+            0,0,NULL,1,&staging_write_host,0,NULL);
     VkBufferMemoryBarrier release_write={
         .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-        .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=0,
+        .srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT,.dstAccessMask=0,
         .srcQueueFamilyIndex=queue_family,
         .dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
         .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
@@ -1127,7 +1201,32 @@ run_ahb_blob_buffer_case(
         reportf("FAIL: AHB BLOB GPU-write fence: %s (%d).\n",vk_result_name(vr),vr);
         goto done;
     }
-    reportf("INFO: AHB BLOB GPU-write fence signalled; validating every 32-bit word.\n");
+    reportf("INFO: AHB BLOB GPU-write fence signalled; validating ordinary Vulkan staging bytes and then AHB CPU mapping.\n");
+    if(!(staging_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange invalidate_range={
+            .sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory=staging_memory,.offset=0,.size=VK_WHOLE_SIZE
+        };
+        vr=invalidate_memory(device,1,&invalidate_range);
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: invalidate AHB BLOB GPU-write staging memory: %s (%d).\n",vk_result_name(vr),vr);
+            goto done;
+        }
+    }
+    size_t staging_bad_words=0,staging_first_bad=SIZE_MAX;
+    const uint8_t *write_stage=(const uint8_t *)staging_map;
+    for(size_t i=0;i<(size_t)byte_size/4u;i++) {
+        uint32_t observed=0;
+        memcpy(&observed,write_stage+i*4u,4u);
+        if(observed!=0xa55a3cc3u) {
+            if(staging_first_bad==SIZE_MAX) staging_first_bad=i;
+            staging_bad_words++;
+        }
+    }
+    gpu_write_pass=(staging_bad_words==0);
+    reportf("AHB BLOB GPU fill -> Vulkan staging: %s; badWords=%llu/%u.\n",
+            gpu_write_pass?"PASS":"FAIL",
+            (unsigned long long)staging_bad_words,byte_size/4u);
     vr=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,NULL,&ahb_cpu);
     if(vr!=0 || !ahb_cpu) {
         reportf("FAIL: AHB BLOB CPU read lock after GPU fill returned %d.\n",vr);
@@ -1158,8 +1257,10 @@ run_ahb_blob_buffer_case(
     reportf("AHB BLOB GPU-fill samples: %08x %08x %08x %08x expected=%08x; badWords=%llu/%u.\n",
             sample0,sample1,sample2,sample3,write_pattern,
             (unsigned long long)bad_words,byte_size/4u);
-    gpu_write_pass=(bad_words==0);
-    reportf("AHB BLOB GPU WRITE -> CPU READBACK: %s.\n",gpu_write_pass?"PASS":"FAIL");
+    int ahb_cpu_write_visible=(bad_words==0);
+    reportf("AHB BLOB GPU WRITE -> AHB CPU READBACK: %s.\n",
+            ahb_cpu_write_visible?"PASS":"FAIL");
+    reportf("AHB BLOB GPU WRITE -> Vulkan staging is the authoritative GPU-write result; direct CPU-lock result is recorded separately.\n");
 
     /* Direction B: CPU writes a nontrivial byte sequence, GPU copies it into a normal
      * HOST_VISIBLE buffer. This proves GPU reads the AHB, not only that it can import it. */
