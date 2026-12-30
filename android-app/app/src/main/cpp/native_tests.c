@@ -1444,6 +1444,69 @@ run_ahb_blob_buffer_battery(
             passed,(unsigned)(sizeof(sizes)/sizeof(sizes[0])),failed,blocked);
 }
 
+static void
+report_ahb_rgba8_usage_matrix(
+        PFN_vkGetPhysicalDeviceImageFormatProperties2 get_image_format_properties2,
+        VkPhysicalDevice physical)
+{
+    reportf("\n============================================================\n");
+    reportf("RGBA8 / AHB EXTERNAL IMAGE USAGE-CAPABILITY MATRIX\n");
+    reportf("============================================================\n");
+    if(!get_image_format_properties2) {
+        reportf("BLOCKED: vkGetPhysicalDeviceImageFormatProperties2 is unavailable.\n");
+        return;
+    }
+    static const struct {
+        const char *name;
+        VkImageUsageFlags usage;
+    } cases[]={
+        {"TRANSFER_ONLY",VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT},
+        {"SAMPLED_TRANSFER",VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT},
+        {"STORAGE_TRANSFER",VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT},
+        {"COLOR_ATTACHMENT_TRANSFER",VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT},
+        {"SAMPLED_COLOR_ATTACHMENT",VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT}
+    };
+    for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        VkPhysicalDeviceExternalImageFormatInfo external_info={
+            .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+            .handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID
+        };
+        VkPhysicalDeviceImageFormatInfo2 image_info={
+            .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+            .pNext=&external_info,
+            .format=VK_FORMAT_R8G8B8A8_UNORM,
+            .type=VK_IMAGE_TYPE_2D,
+            .tiling=VK_IMAGE_TILING_OPTIMAL,
+            .usage=cases[i].usage,
+            .flags=0
+        };
+        VkAndroidHardwareBufferUsageANDROID android_usage={
+            .sType=VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_USAGE_ANDROID
+        };
+        VkExternalImageFormatProperties external_props={
+            .sType=VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+            .pNext=&android_usage
+        };
+        VkImageFormatProperties2 output={
+            .sType=VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+            .pNext=&external_props
+        };
+        VkResult vr=get_image_format_properties2(physical,&image_info,&output);
+        if(vr!=VK_SUCCESS) {
+            reportf("AHB usage[%s] usageMask=0x%x result=%s (%d).\n",
+                    cases[i].name,cases[i].usage,vk_result_name(vr),vr);
+            continue;
+        }
+        VkExternalMemoryProperties *memory=&external_props.externalMemoryProperties;
+        reportf("AHB usage[%s] usageMask=0x%x result=PASS androidUsage=0x%llx externalFeatures=0x%x compatible=0x%x max=%ux%u.\n",
+                cases[i].name,cases[i].usage,
+                (unsigned long long)android_usage.androidHardwareBufferUsage,
+                memory->externalMemoryFeatures,memory->compatibleHandleTypes,
+                output.imageFormatProperties.maxExtent.width,
+                output.imageFormatProperties.maxExtent.height);
+    }
+}
+
 static void *load_symbol(void *library, const char *name) {
     dlerror();
     void *symbol = dlsym(library, name);
@@ -1954,6 +2017,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         reportf("BLOCKED: Vulkan 1.1 format-properties2 entrypoints are unavailable.\n");
         goto ahb_probe_cleanup;
     }
+    report_ahb_rgba8_usage_matrix(get_image_format_properties2,physicals[0]);
 
     VkFormatProperties2 rgba8_properties2 = {
         .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
