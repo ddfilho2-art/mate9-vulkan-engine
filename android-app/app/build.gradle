@@ -30,8 +30,8 @@ android {
     buildTypes {
         debug {
             // Keep the previous probe installed; this build has a distinct package id.
-            applicationIdSuffix ".surfaceprobe.scrollfix"
-            versionNameSuffix "-surfaceprobe-scrollfix"
+            applicationIdSuffix ".surfaceprobe.fullsuite"
+            versionNameSuffix "-surfaceprobe-fullsuite"
             debuggable true
         }
     }
