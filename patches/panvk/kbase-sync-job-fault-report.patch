@@ -1,0 +1,35 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 0000000..0000000 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -84,8 +84,9 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
+          unsigned k = 0;
+          util_dynarray_foreach(&batch->jobs, void *, job) {
+             const uint32_t *w = *job;
+-            mesa_loge("panvk: batch %u job %u: status 0x%x type %u index %u deps %u,%u "
++            mesa_loge("panvk: batch %u job %u jc=%p: status 0x%x type %u index %u deps %u,%u "
++                      "header=%08x,%08x,%08x,%08x,%08x,%08x "
+                       "fault 0x%" PRIx64, b, k, w[0], (w[4] >> 1) & 0x7f, w[4] >> 16,
+-                      w[5] & 0xffff, w[5] >> 16, (uint64_t)w[2] | ((uint64_t)w[3] << 32));
++                      w[5] & 0xffff, w[5] >> 16, *job, w[0], w[1], w[2], w[3], w[4], w[5],
++                      (uint64_t)w[2] | ((uint64_t)w[3] << 32));
+             k++;
+          }
+          b++;
+@@ -392,8 +393,14 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
+          panvk_gs_dbg_pos_cpu = NULL;
+-      } else if (nr_atoms && !pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms))
+-         mesa_loge("panvk: the kbase submission did not complete");
++      } else if (nr_atoms) {
++         if (!pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms)) {
++            mesa_loge("panvk: the kbase submission did not complete");
++            /* The synchronous Kbase path used on older JM kernels must emit
++             * the same per-job status and fault address as the async path. */
++            struct panvk_cmd_buffer *failed_cmdbufs[] = {cmdbuf};
++            panvk_kbase_report_faults(dev, failed_cmdbufs,
++                                      ARRAY_SIZE(failed_cmdbufs));
++         }
++      }
+ 
+       /* The GPU is finished by the time we get here, so anything read back on the CPU has to see
+        * what it wrote. */
