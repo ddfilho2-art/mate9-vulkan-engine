@@ -931,23 +931,87 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     reportf("PASS: PanVK queried AHB properties: allocationSize=%llu memoryTypeBits=0x%x.\n",
             (unsigned long long)ahb_properties.allocationSize,
             ahb_properties.memoryTypeBits);
-    reportf("AHB Vulkan format properties: format=%d externalFormat=0x%llx formatFeatures=0x%x.\n",
+    reportf("AHB Vulkan format properties: format=%d externalFormat=0x%llx externalFormatFeatures=0x%x.\n",
             (int)ahb_format_properties.format,
             (unsigned long long)ahb_format_properties.externalFormat,
             ahb_format_properties.formatFeatures);
     if (ahb_format_properties.format != VK_FORMAT_R8G8B8A8_UNORM) {
-        reportf("BLOCKED: AHB Vulkan format is not RGBA8 UNORM; GPU write/readback cannot assume this format.\n");
-        goto ahb_probe_cleanup;
-    }
-    if ((ahb_format_properties.formatFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) == 0) {
-        reportf("BLOCKED: AHB RGBA8 does not advertise TRANSFER_DST; GPU clear/readback skipped.\n");
-        goto ahb_probe_cleanup;
-    }
-    if (ahb_properties.allocationSize == 0 || ahb_properties.memoryTypeBits == 0) {
-        reportf("FAIL: PanVK returned empty AHB allocation properties.\n");
+        reportf("BLOCKED: AHB format is not the expected native RGBA8 UNORM format.\n");
         goto ahb_probe_cleanup;
     }
 
+    PFN_vkGetPhysicalDeviceFormatProperties2 get_format_properties2 =
+            (PFN_vkGetPhysicalDeviceFormatProperties2)icd_gipa(
+                    instance, "vkGetPhysicalDeviceFormatProperties2");
+    PFN_vkGetPhysicalDeviceImageFormatProperties2 get_image_format_properties2 =
+            (PFN_vkGetPhysicalDeviceImageFormatProperties2)icd_gipa(
+                    instance, "vkGetPhysicalDeviceImageFormatProperties2");
+    if (!get_format_properties2 || !get_image_format_properties2) {
+        reportf("BLOCKED: Vulkan 1.1 format-properties2 entrypoints are unavailable.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    VkFormatProperties2 rgba8_properties2 = {
+        .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+    };
+    get_format_properties2(physicals[0], VK_FORMAT_R8G8B8A8_UNORM, &rgba8_properties2);
+    VkFormatFeatureFlags required_format_features =
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+            | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT
+            | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    VkFormatFeatureFlags actual_format_features =
+            rgba8_properties2.formatProperties.optimalTilingFeatures;
+    reportf("RGBA8 optimal tiling features: 0x%x; required mask=0x%x.\n",
+            actual_format_features, required_format_features);
+    if ((actual_format_features & required_format_features) != required_format_features) {
+        reportf("BLOCKED: RGBA8 optimal tiling lacks one or more required color/transfer features.\n");
+        goto ahb_probe_cleanup;
+    }
+
+    VkPhysicalDeviceExternalImageFormatInfo external_format_info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+    };
+    VkPhysicalDeviceImageFormatInfo2 image_format_info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+        .pNext = &external_format_info,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .type = VK_IMAGE_TYPE_2D,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+               | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+               | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .flags = 0,
+    };
+    VkExternalImageFormatProperties external_image_properties = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+    };
+    VkImageFormatProperties2 image_format_properties = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+        .pNext = &external_image_properties,
+    };
+    vk_result = get_image_format_properties2(
+            physicals[0], &image_format_info, &image_format_properties);
+    if (vk_result != VK_SUCCESS) {
+        reportf("BLOCKED: RGBA8 external AHB image format query returned %s (%d).\n",
+                vk_result_name(vk_result), vk_result);
+        goto ahb_probe_cleanup;
+    }
+    VkExternalMemoryProperties external_memory_properties =
+            external_image_properties.externalMemoryProperties;
+    reportf("AHB external image properties: features=0x%x compatibleHandleTypes=0x%x exportFromImported=0x%x; maxExtent=%ux%u.\n",
+            external_memory_properties.externalMemoryFeatures,
+            external_memory_properties.compatibleHandleTypes,
+            external_memory_properties.exportFromImportedHandleTypes,
+            image_format_properties.imageFormatProperties.maxExtent.width,
+            image_format_properties.imageFormatProperties.maxExtent.height);
+    if ((external_memory_properties.externalMemoryFeatures
+                & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0
+            || (external_memory_properties.compatibleHandleTypes
+                & VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) == 0) {
+        reportf("BLOCKED: RGBA8 optimal image is not reported importable from AHardwareBuffer.\n");
+        goto ahb_probe_cleanup;
+    }
     VkExternalMemoryImageCreateInfo external_image = {
         .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
