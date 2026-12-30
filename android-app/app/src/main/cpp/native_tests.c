@@ -14,13 +14,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "compute_test_spv.h"
 #include "offscreen_vert_spv.h"
 #include "offscreen_frag_spv.h"
 
-#define REPORT_CAPACITY 65536
+#define REPORT_CAPACITY (512 * 1024)
 
 typedef PFN_vkVoidFunction (VKAPI_PTR *PFN_vkIcdGetInstanceProcAddr)(VkInstance, const char *);
 typedef VkResult (VKAPI_PTR *PFN_vkIcdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -74,7 +75,7 @@ static void append_mesa_log_tail(const char *path) {
     reportf("\n============================================================\n");
     reportf("MESA / PANVK INTERNAL DRIVER LOG (last %ld bytes)\n", file_size - start);
     reportf("============================================================\n");
-    if (start > 0) reportf("[Earlier log lines omitted; report contains final 24 KiB.]\n");
+    if (start > 0) reportf("[Earlier log lines omitted; report contains final 48 KiB.]\n");
 
     char line[512];
     while (fgets(line, sizeof(line), file) != NULL) {
@@ -258,12 +259,16 @@ static const char *vk_result_name(VkResult result) {
 }
 
 
-/* Five GPU -> Android AHardwareBuffer -> CPU roundtrips with explicit
- * FOREIGN ownership transfer and fence completion on every iteration. */
-static int run_ahb_gpu_write_readback(VkDevice device, PFN_vkGetDeviceProcAddr gdpa,
-                                      VkImage image, AHardwareBuffer *ahb,
-                                      const AHardwareBuffer_Desc *desc,
-                                      uint32_t queue_family) {
+/* AHB image roundtrip with two independent readback paths:
+ * 1) GPU image -> ordinary HOST_VISIBLE VkBuffer -> CPU
+ * 2) GPU image -> AHardwareBuffer_lock -> CPU
+ * The first path does not depend on Android's CPU mapping of the AHB. */
+static int run_ahb_gpu_write_readback(
+        VkDevice device, PFN_vkGetDeviceProcAddr gdpa,
+        VkPhysicalDevice physical,
+        PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
+        VkImage image, AHardwareBuffer *ahb,
+        const AHardwareBuffer_Desc *desc, uint32_t queue_family) {
     PFN_vkGetDeviceQueue get_queue=(PFN_vkGetDeviceQueue)gdpa(device,"vkGetDeviceQueue");
     PFN_vkCreateCommandPool create_pool=(PFN_vkCreateCommandPool)gdpa(device,"vkCreateCommandPool");
     PFN_vkDestroyCommandPool destroy_pool=(PFN_vkDestroyCommandPool)gdpa(device,"vkDestroyCommandPool");
@@ -273,96 +278,365 @@ static int run_ahb_gpu_write_readback(VkDevice device, PFN_vkGetDeviceProcAddr g
     PFN_vkEndCommandBuffer end_cmd=(PFN_vkEndCommandBuffer)gdpa(device,"vkEndCommandBuffer");
     PFN_vkCmdPipelineBarrier barrier=(PFN_vkCmdPipelineBarrier)gdpa(device,"vkCmdPipelineBarrier");
     PFN_vkCmdClearColorImage clear=(PFN_vkCmdClearColorImage)gdpa(device,"vkCmdClearColorImage");
+    PFN_vkCmdCopyImageToBuffer copy_image_to_buffer=(PFN_vkCmdCopyImageToBuffer)gdpa(device,"vkCmdCopyImageToBuffer");
     PFN_vkQueueSubmit submit=(PFN_vkQueueSubmit)gdpa(device,"vkQueueSubmit");
+    PFN_vkCreateBuffer create_buffer=(PFN_vkCreateBuffer)gdpa(device,"vkCreateBuffer");
+    PFN_vkDestroyBuffer destroy_buffer=(PFN_vkDestroyBuffer)gdpa(device,"vkDestroyBuffer");
+    PFN_vkGetBufferMemoryRequirements get_buffer_requirements=(PFN_vkGetBufferMemoryRequirements)gdpa(device,"vkGetBufferMemoryRequirements");
+    PFN_vkAllocateMemory allocate_memory=(PFN_vkAllocateMemory)gdpa(device,"vkAllocateMemory");
+    PFN_vkFreeMemory free_memory=(PFN_vkFreeMemory)gdpa(device,"vkFreeMemory");
+    PFN_vkBindBufferMemory bind_buffer_memory=(PFN_vkBindBufferMemory)gdpa(device,"vkBindBufferMemory");
+    PFN_vkMapMemory map_memory=(PFN_vkMapMemory)gdpa(device,"vkMapMemory");
+    PFN_vkUnmapMemory unmap_memory=(PFN_vkUnmapMemory)gdpa(device,"vkUnmapMemory");
+    PFN_vkFlushMappedMemoryRanges flush_memory=(PFN_vkFlushMappedMemoryRanges)gdpa(device,"vkFlushMappedMemoryRanges");
+    PFN_vkInvalidateMappedMemoryRanges invalidate_memory=(PFN_vkInvalidateMappedMemoryRanges)gdpa(device,"vkInvalidateMappedMemoryRanges");
     PFN_vkCreateFence create_fence=(PFN_vkCreateFence)gdpa(device,"vkCreateFence");
     PFN_vkWaitForFences wait_fence=(PFN_vkWaitForFences)gdpa(device,"vkWaitForFences");
     PFN_vkResetFences reset_fence=(PFN_vkResetFences)gdpa(device,"vkResetFences");
     PFN_vkDestroyFence destroy_fence=(PFN_vkDestroyFence)gdpa(device,"vkDestroyFence");
     PFN_vkDeviceWaitIdle wait_idle=(PFN_vkDeviceWaitIdle)gdpa(device,"vkDeviceWaitIdle");
+
     if(!get_queue||!create_pool||!destroy_pool||!alloc||!reset_cmd||!begin_cmd||!end_cmd
-       ||!barrier||!clear||!submit||!create_fence||!wait_fence||!reset_fence||!destroy_fence){
-        reportf("FAIL: missing Vulkan entrypoint in AHB GPU roundtrip.\n"); return 0;
+       ||!barrier||!clear||!copy_image_to_buffer||!submit||!create_buffer||!destroy_buffer
+       ||!get_buffer_requirements||!allocate_memory||!free_memory||!bind_buffer_memory
+       ||!map_memory||!unmap_memory||!create_fence||!wait_fence||!reset_fence
+       ||!destroy_fence||!get_memory_properties||!flush_memory||!invalidate_memory) {
+        reportf("FAIL: missing Vulkan entrypoint in dual-readback AHB image test.\n");
+        return 0;
     }
-    VkQueue queue=VK_NULL_HANDLE; get_queue(device,queue_family,0,&queue);
-    if(queue==VK_NULL_HANDLE){reportf("FAIL: AHB graphics queue is NULL.\n");return 0;}
-    VkCommandPool pool=VK_NULL_HANDLE; VkCommandBuffer cmd=VK_NULL_HANDLE; VkFence fence=VK_NULL_HANDLE;
-    int ok=0;
-    VkCommandPoolCreateInfo pci={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,.queueFamilyIndex=queue_family};
+    if(!desc || !ahb || desc->format!=AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+       || desc->layers!=1 || desc->width==0 || desc->height==0
+       || desc->stride<desc->width) {
+        reportf("FAIL: invalid AHB descriptor passed to dual-readback image test.\n");
+        return 0;
+    }
+
+    const VkDeviceSize readback_size=(VkDeviceSize)desc->width*(VkDeviceSize)desc->height*4u;
+    if(readback_size==0 || readback_size>SIZE_MAX) {
+        reportf("FAIL: AHB image readback size overflow.\n");
+        return 0;
+    }
+
+    VkQueue queue=VK_NULL_HANDLE;
+    get_queue(device,queue_family,0,&queue);
+    if(queue==VK_NULL_HANDLE) {
+        reportf("FAIL: AHB graphics queue is NULL.\n");
+        return 0;
+    }
+
+    VkCommandPool pool=VK_NULL_HANDLE;
+    VkCommandBuffer cmd=VK_NULL_HANDLE;
+    VkFence fence=VK_NULL_HANDLE;
+    VkBuffer readback_buffer=VK_NULL_HANDLE;
+    VkDeviceMemory readback_memory=VK_NULL_HANDLE;
+    void *readback_map=NULL;
+    VkMemoryPropertyFlags readback_flags=0;
+    int staging_ok=0;
+    int ahb_cpu_ok=0;
+    int mapped=0;
+
+    VkCommandPoolCreateInfo pci={
+        .sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex=queue_family
+    };
     VkResult vr=create_pool(device,&pci,NULL,&pool);
-    if(vr!=VK_SUCCESS){reportf("FAIL: AHB create command pool: %s (%d).\n",vk_result_name(vr),vr);goto done;}
-    VkCommandBufferAllocateInfo cai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB dual-readback command pool: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkCommandBufferAllocateInfo cai={
+        .sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1
+    };
     vr=alloc(device,&cai,&cmd);
-    if(vr!=VK_SUCCESS){reportf("FAIL: AHB allocate command buffer: %s (%d).\n",vk_result_name(vr),vr);goto done;}
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB dual-readback command buffer: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+
+    VkBufferCreateInfo readback_info={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size=readback_size,
+        .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode=VK_SHARING_MODE_EXCLUSIVE
+    };
+    vr=create_buffer(device,&readback_info,NULL,&readback_buffer);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB staging VkBuffer creation: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkMemoryRequirements readback_req={0};
+    get_buffer_requirements(device,readback_buffer,&readback_req);
+    VkPhysicalDeviceMemoryProperties memory_properties={0};
+    get_memory_properties(physical,&memory_properties);
+    uint32_t readback_type=UINT32_MAX;
+    for(uint32_t i=0;i<memory_properties.memoryTypeCount;i++) {
+        VkMemoryPropertyFlags flags=memory_properties.memoryTypes[i].propertyFlags;
+        if(!(readback_req.memoryTypeBits&(1u<<i)) ||
+           !(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
+        if(readback_type==UINT32_MAX ||
+           ((flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) &&
+            !(readback_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))) {
+            readback_type=i;
+            readback_flags=flags;
+        }
+    }
+    if(readback_type==UINT32_MAX) {
+        reportf("FAIL: no HOST_VISIBLE memory type for independent AHB image readback.\n");
+        goto done;
+    }
+    VkMemoryAllocateInfo readback_alloc={
+        .sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize=readback_req.size,
+        .memoryTypeIndex=readback_type
+    };
+    vr=allocate_memory(device,&readback_alloc,NULL,&readback_memory);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB staging memory allocation: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    vr=bind_buffer_memory(device,readback_buffer,readback_memory,0);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB staging memory bind: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    vr=map_memory(device,readback_memory,0,VK_WHOLE_SIZE,0,&readback_map);
+    if(vr!=VK_SUCCESS || !readback_map) {
+        reportf("FAIL: AHB staging memory map: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    mapped=1;
+    reportf("AHB independent readback staging: size=%llu memoryType=%u flags=0x%x.\n",
+            (unsigned long long)readback_size,readback_type,readback_flags);
+
     VkFenceCreateInfo fci={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     vr=create_fence(device,&fci,NULL,&fence);
-    if(vr!=VK_SUCCESS){reportf("FAIL: AHB create fence: %s (%d).\n",vk_result_name(vr),vr);goto done;}
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB dual-readback fence: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
 
     static const float rgba[5][4]={{0,1,0,1},{1,0,0,1},{0,0,1,1},{1,1,1,1},{0,0,0,1}};
     static const uint8_t expected[5][4]={{0,255,0,255},{255,0,0,255},{0,0,255,255},{255,255,255,255},{0,0,0,255}};
     static const char *names[5]={"GREEN","RED","BLUE","WHITE","BLACK"};
-    VkImageSubresourceRange range={.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT,.baseMipLevel=0,
-        .levelCount=1,.baseArrayLayer=0,.layerCount=1};
-    reportf("AHB GPU access stress: 5 clear/ownership/fence/CPU-readback cycles.\n");
-    for(uint32_t n=0;n<5;n++){
+    VkImageSubresourceRange range={
+        .aspectMask=VK_IMAGE_ASPECT_COLOR_BIT,.baseMipLevel=0,
+        .levelCount=1,.baseArrayLayer=0,.layerCount=1
+    };
+    VkBufferImageCopy copy_region={
+        .bufferOffset=0,.bufferRowLength=0,.bufferImageHeight=0,
+        .imageSubresource={.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT,.mipLevel=0,
+                           .baseArrayLayer=0,.layerCount=1},
+        .imageOffset={0,0,0},
+        .imageExtent={desc->width,desc->height,1}
+    };
+    int staging_all=1, cpu_all=1;
+    reportf("AHB GPU write stress: 5 image clears; each clear is copied to an ordinary HOST_VISIBLE VkBuffer before CPU verification.\n");
+
+    for(uint32_t n=0;n<5;n++) {
         vr=reset_cmd(cmd,0);
-        if(vr!=VK_SUCCESS){reportf("FAIL: reset command buffer cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
-        if(n){vr=reset_fence(device,1,&fence);if(vr!=VK_SUCCESS){reportf("FAIL: reset fence cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}}
-        VkCommandBufferBeginInfo bi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: reset AHB command buffer %u: %s (%d).\n",n+1,vk_result_name(vr),vr);
+            staging_all=0; cpu_all=0; break;
+        }
+        if(n) {
+            vr=reset_fence(device,1,&fence);
+            if(vr!=VK_SUCCESS) {
+                reportf("FAIL: reset AHB fence %u: %s (%d).\n",n+1,vk_result_name(vr),vr);
+                staging_all=0; cpu_all=0; break;
+            }
+        }
+        memset(readback_map,0xcd,(size_t)readback_size);
+        if(!(readback_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            VkMappedMemoryRange flush_range={
+                .sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                .memory=readback_memory,.offset=0,.size=VK_WHOLE_SIZE
+            };
+            vr=flush_memory(device,1,&flush_range);
+            if(vr!=VK_SUCCESS) {
+                reportf("FAIL: flush AHB staging sentinel: %s (%d).\n",vk_result_name(vr),vr);
+                staging_all=0; cpu_all=0; break;
+            }
+        }
+        VkCommandBufferBeginInfo bi={
+            .sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+        };
         vr=begin_cmd(cmd,&bi);
-        if(vr!=VK_SUCCESS){reportf("FAIL: begin command buffer cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
-        VkImageMemoryBarrier acquire={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: begin AHB command buffer %u: %s (%d).\n",n+1,vk_result_name(vr),vr);
+            staging_all=0; cpu_all=0; break;
+        }
+
+        VkImageMemoryBarrier acquire={
+            .sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .srcAccessMask=0,.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
             .oldLayout=n?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_UNDEFINED,
             .newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,.dstQueueFamilyIndex=queue_family,
-            .image=image,.subresourceRange=range};
+            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
+            .dstQueueFamilyIndex=queue_family,
+            .image=image,.subresourceRange=range
+        };
         barrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0,0,NULL,0,NULL,1,&acquire);
-        VkClearColorValue color; memcpy(color.float32,rgba[n],sizeof(rgba[n]));
+                0,0,NULL,0,NULL,1,&acquire);
+
+        VkClearColorValue color;
+        memcpy(color.float32,rgba[n],sizeof(rgba[n]));
         clear(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&color,1,&range);
-        VkImageMemoryBarrier release={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=0,
-            .oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,.newLayout=VK_IMAGE_LAYOUT_GENERAL,
-            .srcQueueFamilyIndex=queue_family,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
-            .image=image,.subresourceRange=range};
+
+        VkImageMemoryBarrier to_read={
+            .sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .image=image,.subresourceRange=range
+        };
+        barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0,0,NULL,0,NULL,1,&to_read);
+        copy_image_to_buffer(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             readback_buffer,1,&copy_region);
+
+        VkBufferMemoryBarrier host_barrier={
+            .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask=VK_ACCESS_HOST_READ_BIT,
+            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .buffer=readback_buffer,.offset=0,.size=VK_WHOLE_SIZE
+        };
+        barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                0,0,NULL,1,&host_barrier,0,NULL);
+
+        VkImageMemoryBarrier release={
+            .sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT,.dstAccessMask=0,
+            .oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .newLayout=VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex=queue_family,
+            .dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
+            .image=image,.subresourceRange=range
+        };
         barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-            0,0,NULL,0,NULL,1,&release);
+                0,0,NULL,0,NULL,1,&release);
+
         vr=end_cmd(cmd);
-        if(vr!=VK_SUCCESS){reportf("FAIL: end command buffer cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
-        VkSubmitInfo si={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd};
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: end AHB command buffer %u: %s (%d).\n",n+1,vk_result_name(vr),vr);
+            staging_all=0; cpu_all=0; break;
+        }
+        VkSubmitInfo si={
+            .sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount=1,.pCommandBuffers=&cmd
+        };
         vr=submit(queue,1,&si,fence);
-        if(vr!=VK_SUCCESS){reportf("FAIL: AHB queue submit cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: AHB queue submit %u: %s (%d).\n",n+1,vk_result_name(vr),vr);
+            staging_all=0; cpu_all=0; break;
+        }
         vr=wait_fence(device,1,&fence,VK_TRUE,10000000000ULL);
-        if(vr!=VK_SUCCESS){reportf("FAIL: AHB GPU fence cycle %u: %s (%d).\n",n+1,vk_result_name(vr),vr);goto done;}
-        reportf("INFO: Vulkan fence wait returned success for AHB clear %u; verify Kbase completion in Mesa trace because this PanVK revision may signal synchronization after an incomplete submission.\n", n+1);
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: AHB GPU fence %u: %s (%d).\n",n+1,vk_result_name(vr),vr);
+            staging_all=0; cpu_all=0; break;
+        }
+        reportf("INFO: AHB image fence signalled for %s; byte/pixel readback remains the pass criterion.\n",names[n]);
+
+        if(!(readback_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            VkMappedMemoryRange invalidate_range={
+                .sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                .memory=readback_memory,.offset=0,.size=VK_WHOLE_SIZE
+            };
+            vr=invalidate_memory(device,1,&invalidate_range);
+            if(vr!=VK_SUCCESS) {
+                reportf("FAIL: invalidate AHB staging memory: %s (%d).\n",vk_result_name(vr),vr);
+                staging_all=0;
+            }
+        }
+
+        const uint8_t *gpu_pixels=(const uint8_t *)readback_map;
+        size_t gpu_bad_pixels=0, first_gpu_bad=SIZE_MAX;
+        for(uint32_t y=0;y<desc->height;y++) {
+            for(uint32_t x=0;x<desc->width;x++) {
+                const uint8_t *px=gpu_pixels+((size_t)y*desc->width+x)*4u;
+                if(memcmp(px,expected[n],4u)!=0) {
+                    if(first_gpu_bad==SIZE_MAX) first_gpu_bad=(size_t)y*desc->width+x;
+                    gpu_bad_pixels++;
+                }
+            }
+        }
+        if(gpu_bad_pixels) {
+            reportf("FAIL: AHB GPU->Vulkan-staging %s: mismatched pixels=%llu/%llu first=%llu RGBA=(%u,%u,%u,%u); expected=(%u,%u,%u,%u).\n",
+                    names[n],(unsigned long long)gpu_bad_pixels,
+                    (unsigned long long)((size_t)desc->width*desc->height),
+                    (unsigned long long)first_gpu_bad,
+                    gpu_pixels[first_gpu_bad*4u],gpu_pixels[first_gpu_bad*4u+1],
+                    gpu_pixels[first_gpu_bad*4u+2],gpu_pixels[first_gpu_bad*4u+3],
+                    expected[n][0],expected[n][1],expected[n][2],expected[n][3]);
+            staging_all=0;
+        } else {
+            reportf("PASS: AHB GPU->Vulkan-staging %s readback matched every pixel (%ux%u).\n",
+                    names[n],desc->width,desc->height);
+        }
+
         void *cpu=NULL;
         int ar=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,NULL,&cpu);
-        if(ar||!cpu){reportf("FAIL: AHB CPU read lock cycle %u returned %d.\n",n+1,ar);goto done;}
-        const uint32_t xs[5]={0,desc->width/2u,desc->width-1u,0,desc->width-1u};
-        const uint32_t ys[5]={0,desc->height/2u,0,desc->height-1u,desc->height-1u};
-        uint8_t observed[5][4]; int match=1;
-        for(uint32_t p=0;p<5;p++){
-            const uint8_t *pixel=(const uint8_t*)cpu+((size_t)ys[p]*desc->stride+xs[p])*4u;
-            memcpy(observed[p],pixel,4u); if(memcmp(observed[p],expected[n],4u))match=0;
+        if(ar!=0 || !cpu) {
+            reportf("FAIL: AHB direct CPU read lock %u returned %d.\n",n+1,ar);
+            cpu_all=0;
+            continue;
+        }
+        const uint8_t *cpu_bytes=(const uint8_t *)cpu;
+        size_t cpu_bad_pixels=0, first_cpu_bad=SIZE_MAX;
+        for(uint32_t y=0;y<desc->height;y++) {
+            for(uint32_t x=0;x<desc->width;x++) {
+                const uint8_t *px=cpu_bytes+((size_t)y*desc->stride+x)*4u;
+                if(memcmp(px,expected[n],4u)!=0) {
+                    if(first_cpu_bad==SIZE_MAX) first_cpu_bad=(size_t)y*desc->width+x;
+                    cpu_bad_pixels++;
+                }
+            }
         }
         ar=AHardwareBuffer_unlock(ahb,NULL);
-        if(ar){reportf("FAIL: AHB CPU unlock cycle %u returned %d.\n",n+1,ar);goto done;}
-        if(!match){reportf("FAIL: AHB GPU %s readback center=(%u,%u,%u,%u), expected=(%u,%u,%u,%u).\n",
-            names[n],observed[1][0],observed[1][1],observed[1][2],observed[1][3],
-            expected[n][0],expected[n][1],expected[n][2],expected[n][3]);goto done;}
-        reportf("PASS: AHB GPU %s clear/readback cycle %u/5; five sample pixels matched.\n",names[n],n+1);
+        if(ar!=0) {
+            reportf("FAIL: AHB CPU unlock %u returned %d.\n",n+1,ar);
+            cpu_all=0;
+        }
+        if(cpu_bad_pixels) {
+            const uint32_t first_x=(uint32_t)(first_cpu_bad%desc->width);
+            const uint32_t first_y=(uint32_t)(first_cpu_bad/desc->width);
+            const uint8_t *first_px=cpu_bytes+((size_t)first_y*desc->stride+first_x)*4u;
+            reportf("FAIL: AHB direct CPU %s readback mismatches=%llu/%llu first=(%u,%u) RGBA=(%u,%u,%u,%u).\n",
+                    names[n],(unsigned long long)cpu_bad_pixels,
+                    (unsigned long long)((size_t)desc->width*desc->height),
+                    first_x,first_y,first_px[0],first_px[1],first_px[2],first_px[3]);
+            cpu_all=0;
+        } else {
+            reportf("PASS: AHB direct CPU %s readback matched every pixel.\n",names[n]);
+        }
     }
-    reportf("AHB GPU WRITE/CPU READBACK RESULT: PASS (5/5 cycles, 25/25 pixels).\n"); ok=1;
-done:
-    if(wait_idle)wait_idle(device);
-    if(fence!=VK_NULL_HANDLE)destroy_fence(device,fence,NULL);
-    if(pool!=VK_NULL_HANDLE)destroy_pool(device,pool,NULL);
-    return ok;
-}
 
+    staging_ok=staging_all;
+    ahb_cpu_ok=cpu_all;
+    reportf("AHB GPU WRITE/VULKAN READBACK RESULT: %s (5/5 full-image checks).\n",
+            staging_ok?"PASS":"FAIL");
+    reportf("AHB GPU WRITE/AHB-CPU READBACK RESULT: %s (5/5 full-image checks).\n",
+            ahb_cpu_ok?"PASS":"FAIL");
+    reportf("AHB GPU WRITE/CPU READBACK RESULT: %s (Vulkan staging=%s, AHB lock=%s).\n",
+            staging_ok&&ahb_cpu_ok?"PASS":"FAIL",
+            staging_ok?"PASS":"FAIL",ahb_cpu_ok?"PASS":"FAIL");
+
+done:
+    if(wait_idle) (void)wait_idle(device);
+    if(mapped && readback_memory!=VK_NULL_HANDLE) unmap_memory(device,readback_memory);
+    if(fence!=VK_NULL_HANDLE) destroy_fence(device,fence,NULL);
+    if(pool!=VK_NULL_HANDLE) destroy_pool(device,pool,NULL);
+    if(readback_buffer!=VK_NULL_HANDLE) destroy_buffer(device,readback_buffer,NULL);
+    if(readback_memory!=VK_NULL_HANDLE) free_memory(device,readback_memory,NULL);
+    return staging_ok;
+}
 
 struct mate9_native_handle_view {
     int version;
@@ -470,398 +744,593 @@ report_rgba8_drm_modifiers(PFN_vkGetPhysicalDeviceFormatProperties2 get_format_p
     free(items);
 }
 
-/* Raw DMA-BUF diagnostic, not an AHB BLOB/GPU_DATA_BUFFER conformance test.
- * It imports the selected AHB DMA-BUF FD as a VkBuffer through
- * VK_EXT_external_memory_dma_buf in a fresh device context. */
+/* Valid Android/Vulkan external-buffer test. Unlike the old raw-FD probe,
+ * this allocates AHARDWAREBUFFER_FORMAT_BLOB with GPU_DATA_BUFFER and imports it
+ * through VK_ANDROID_external_memory_android_hardware_buffer. No dedicated
+ * allocation is used, as required for AHB-backed VkBuffer resources. */
 static int
-run_ahb_dma_buf_buffer_probe(
+run_ahb_blob_buffer_case(
         PFN_vkCreateDevice create_device_fn,
         PFN_vkGetDeviceProcAddr get_device_proc_addr,
         PFN_vkGetPhysicalDeviceExternalBufferProperties get_external_buffer_properties,
-        VkPhysicalDevice physical, uint32_t queue_family, void *icd_library,
-        AHardwareBuffer *ahb, const AHardwareBuffer_Desc *desc,
-        int dma_buf_ext, int external_fd_ext, int foreign_ext)
+        PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
+        VkPhysicalDevice physical, uint32_t queue_family, uint32_t byte_size,
+        uint32_t case_index)
 {
-    reportf("\n============================================================\n");
-    reportf("INDEPENDENT AHB DMA-BUF -> VkBuffer GPU WRITE/CPU READBACK\n");
-    reportf("============================================================\n");
-    if (!ahb || !desc || !create_device_fn || !get_device_proc_addr ||
-            !get_external_buffer_properties || queue_family == UINT32_MAX) {
-        reportf("BLOCKED: missing AHB/device/queue prerequisites for raw DMA-BUF probe.\n");
-        reportf("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED\n");
+    reportf("\n--- AHB BLOB GPU BUFFER CASE %u: %u bytes ---\n",case_index,byte_size);
+    if(!create_device_fn || !get_device_proc_addr || !get_external_buffer_properties
+       || !get_memory_properties || queue_family==UINT32_MAX || byte_size<16
+       || (byte_size&3u)!=0) {
+        reportf("BLOCKED: invalid prerequisites/size for AHB BLOB buffer case.\n");
+        reportf("AHB BLOB BUFFER CASE RESULT: BLOCKED\n");
         return 0;
     }
-    if (!dma_buf_ext || !external_fd_ext || !foreign_ext) {
-        reportf("BLOCKED: required VK_EXT_external_memory_dma_buf, VK_KHR_external_memory_fd and VK_EXT_queue_family_foreign extensions are not all advertised.\n");
-        reportf("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED\n");
-        return 0;
-    }
-    const struct mate9_native_handle_view *handle = mate9_get_ahb_native_handle(icd_library, ahb);
-    if (!handle || handle->numFds <= 0 || handle->numFds > 16) {
-        reportf("BLOCKED: AHB native handle/FD list unavailable.\n");
-        reportf("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED\n");
-        return 0;
-    }
-    int largest_fd = -1;
-    off_t largest_fd_size = -1;
-    for (int i = 0; i < handle->numFds; i++) {
-        int fd = handle->data[i];
-        if (fd < 0) continue;
-        off_t size = lseek(fd, 0, SEEK_END);
-        (void)lseek(fd, 0, SEEK_SET);
-        reportf("DMA-BUF candidate fd[%d]=%d size=%lld.\n", i, fd, (long long)size);
-        if (size > largest_fd_size) { largest_fd_size = size; largest_fd = fd; }
-    }
-    uint64_t logical_size = (uint64_t)desc->stride * (uint64_t)desc->height * 4u;
-    if (largest_fd < 0 || largest_fd_size <= 0 ||
-            desc->format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM ||
-            desc->layers != 1 || logical_size == 0 ||
-            (logical_size & 3u) != 0 || logical_size > (uint64_t)largest_fd_size) {
-        reportf("BLOCKED: AHB RGBA8 byte range does not fit the selected DMA-BUF (stride=%u height=%u format=%u range=%llu fdSize=%lld).\n",
-                desc->stride, desc->height, desc->format,
-                (unsigned long long)logical_size, (long long)largest_fd_size);
-        reportf("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED\n");
-        return 0;
-    }
-    reportf("PASS: selected largest AHB DMA-BUF fd=%d size=%lld; VkBuffer byte range=%llu.\n",
-            largest_fd, (long long)largest_fd_size, (unsigned long long)logical_size);
 
-    const char *exts[] = {
-        VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
-        VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+    AHardwareBuffer_Desc desc={
+        .width=byte_size,
+        .height=1,
+        .layers=1,
+        .format=AHARDWAREBUFFER_FORMAT_BLOB,
+        .usage=AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER |
+               AHARDWAREBUFFER_USAGE_CPU_READ_RARELY |
+               AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY
     };
-    float priority = 1.0f;
-    VkDeviceQueueCreateInfo qci = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = queue_family,
-        .queueCount = 1,
-        .pQueuePriorities = &priority,
+    AHardwareBuffer *ahb=NULL;
+    int ar=AHardwareBuffer_allocate(&desc,&ahb);
+    if(ar!=0 || !ahb) {
+        reportf("BLOCKED: Android AHardwareBuffer_allocate(BLOB,GPU_DATA_BUFFER) returned %d.\n",ar);
+        reportf("AHB BLOB BUFFER CASE RESULT: BLOCKED\n");
+        return 0;
+    }
+
+    AHardwareBuffer_Desc actual={0};
+    AHardwareBuffer_describe(ahb,&actual);
+    reportf("AHB BLOB actual: width=%u height=%u layers=%u format=0x%x stride=%u usage=0x%llx.\n",
+            actual.width,actual.height,actual.layers,actual.format,actual.stride,
+            (unsigned long long)actual.usage);
+    if(actual.width!=byte_size || actual.height!=1 || actual.layers!=1
+       || actual.format!=AHARDWAREBUFFER_FORMAT_BLOB
+       || !(actual.usage&AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER)) {
+        reportf("BLOCKED: Android returned a BLOB descriptor incompatible with Vulkan buffer requirements.\n");
+        reportf("AHB BLOB BUFFER CASE RESULT: BLOCKED\n");
+        AHardwareBuffer_release(ahb);
+        return 0;
+    }
+    report_ahb_native_handle_layout(NULL,ahb);
+
+    const char *enabled_extensions[]={
+        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
+        VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME
     };
-    VkDeviceCreateInfo dci = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .queueCreateInfoCount = 1,
-        .pQueueCreateInfos = &qci,
-        .enabledExtensionCount = 3,
-        .ppEnabledExtensionNames = exts,
+    float priority=1.0f;
+    VkDeviceQueueCreateInfo qci={
+        .sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex=queue_family,.queueCount=1,.pQueuePriorities=&priority
     };
-    VkDevice device = VK_NULL_HANDLE;
-    VkResult vr = create_device_fn(physical, &dci, NULL, &device);
-    if (vr != VK_SUCCESS) {
-        if (vr == VK_ERROR_EXTENSION_NOT_PRESENT) {
-            reportf("BLOCKED: separate DMA-BUF test device could not enable the external-memory extensions.\n");
-            reportf("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED\n");
-        } else {
-            reportf("FAIL: raw DMA-BUF test vkCreateDevice: %s (%d).\n", vk_result_name(vr), vr);
-            reportf("AHB DMA-BUF BUFFER ACCESS RESULT: FAIL\n");
+    VkDeviceCreateInfo dci={
+        .sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount=1,.pQueueCreateInfos=&qci,
+        .enabledExtensionCount=2,.ppEnabledExtensionNames=enabled_extensions
+    };
+    VkDevice device=VK_NULL_HANDLE;
+    VkResult vr=create_device_fn(physical,&dci,NULL,&device);
+    if(vr!=VK_SUCCESS) {
+        reportf("BLOCKED: AHB BLOB vkCreateDevice: %s (%d).\n",vk_result_name(vr),vr);
+        reportf("AHB BLOB BUFFER CASE RESULT: BLOCKED\n");
+        AHardwareBuffer_release(ahb);
+        return 0;
+    }
+
+    PFN_vkDestroyDevice destroy_device=(PFN_vkDestroyDevice)get_device_proc_addr(device,"vkDestroyDevice");
+    PFN_vkGetDeviceQueue get_queue=(PFN_vkGetDeviceQueue)get_device_proc_addr(device,"vkGetDeviceQueue");
+    PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_ahb_properties=
+            (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)get_device_proc_addr(device,"vkGetAndroidHardwareBufferPropertiesANDROID");
+    PFN_vkCreateBuffer create_buffer=(PFN_vkCreateBuffer)get_device_proc_addr(device,"vkCreateBuffer");
+    PFN_vkGetBufferMemoryRequirements get_buffer_requirements=(PFN_vkGetBufferMemoryRequirements)get_device_proc_addr(device,"vkGetBufferMemoryRequirements");
+    PFN_vkAllocateMemory allocate_memory=(PFN_vkAllocateMemory)get_device_proc_addr(device,"vkAllocateMemory");
+    PFN_vkBindBufferMemory bind_buffer_memory=(PFN_vkBindBufferMemory)get_device_proc_addr(device,"vkBindBufferMemory");
+    PFN_vkDestroyBuffer destroy_buffer=(PFN_vkDestroyBuffer)get_device_proc_addr(device,"vkDestroyBuffer");
+    PFN_vkFreeMemory free_memory=(PFN_vkFreeMemory)get_device_proc_addr(device,"vkFreeMemory");
+    PFN_vkMapMemory map_memory=(PFN_vkMapMemory)get_device_proc_addr(device,"vkMapMemory");
+    PFN_vkUnmapMemory unmap_memory=(PFN_vkUnmapMemory)get_device_proc_addr(device,"vkUnmapMemory");
+    PFN_vkFlushMappedMemoryRanges flush_memory=(PFN_vkFlushMappedMemoryRanges)get_device_proc_addr(device,"vkFlushMappedMemoryRanges");
+    PFN_vkInvalidateMappedMemoryRanges invalidate_memory=(PFN_vkInvalidateMappedMemoryRanges)get_device_proc_addr(device,"vkInvalidateMappedMemoryRanges");
+    PFN_vkCreateCommandPool create_pool=(PFN_vkCreateCommandPool)get_device_proc_addr(device,"vkCreateCommandPool");
+    PFN_vkDestroyCommandPool destroy_pool=(PFN_vkDestroyCommandPool)get_device_proc_addr(device,"vkDestroyCommandPool");
+    PFN_vkAllocateCommandBuffers allocate_cmds=(PFN_vkAllocateCommandBuffers)get_device_proc_addr(device,"vkAllocateCommandBuffers");
+    PFN_vkResetCommandBuffer reset_cmd=(PFN_vkResetCommandBuffer)get_device_proc_addr(device,"vkResetCommandBuffer");
+    PFN_vkBeginCommandBuffer begin_cmd=(PFN_vkBeginCommandBuffer)get_device_proc_addr(device,"vkBeginCommandBuffer");
+    PFN_vkEndCommandBuffer end_cmd=(PFN_vkEndCommandBuffer)get_device_proc_addr(device,"vkEndCommandBuffer");
+    PFN_vkCmdPipelineBarrier barrier=(PFN_vkCmdPipelineBarrier)get_device_proc_addr(device,"vkCmdPipelineBarrier");
+    PFN_vkCmdFillBuffer fill=(PFN_vkCmdFillBuffer)get_device_proc_addr(device,"vkCmdFillBuffer");
+    PFN_vkCmdCopyBuffer copy_buffer=(PFN_vkCmdCopyBuffer)get_device_proc_addr(device,"vkCmdCopyBuffer");
+    PFN_vkQueueSubmit submit=(PFN_vkQueueSubmit)get_device_proc_addr(device,"vkQueueSubmit");
+    PFN_vkCreateFence create_fence=(PFN_vkCreateFence)get_device_proc_addr(device,"vkCreateFence");
+    PFN_vkWaitForFences wait_fence=(PFN_vkWaitForFences)get_device_proc_addr(device,"vkWaitForFences");
+    PFN_vkResetFences reset_fence=(PFN_vkResetFences)get_device_proc_addr(device,"vkResetFences");
+    PFN_vkDestroyFence destroy_fence=(PFN_vkDestroyFence)get_device_proc_addr(device,"vkDestroyFence");
+    PFN_vkDeviceWaitIdle wait_idle=(PFN_vkDeviceWaitIdle)get_device_proc_addr(device,"vkDeviceWaitIdle");
+    VkResult outcome=-1;
+
+    VkBuffer ahb_buffer=VK_NULL_HANDLE;
+    VkBuffer staging_buffer=VK_NULL_HANDLE;
+    VkDeviceMemory ahb_memory=VK_NULL_HANDLE;
+    VkDeviceMemory staging_memory=VK_NULL_HANDLE;
+    VkCommandPool pool=VK_NULL_HANDLE;
+    VkCommandBuffer cmd=VK_NULL_HANDLE;
+    VkFence fence=VK_NULL_HANDLE;
+    VkQueue queue=VK_NULL_HANDLE;
+    void *staging_map=NULL;
+    int staging_mapped=0;
+    int ahb_cpu_locked=0;
+    int submitted=0;
+    void *ahb_cpu=NULL;
+    int gpu_write_pass=0;
+    int gpu_read_pass=0;
+    VkMemoryPropertyFlags staging_flags=0;
+
+    if(!destroy_device||!get_queue||!get_ahb_properties||!create_buffer
+       ||!get_buffer_requirements||!allocate_memory||!bind_buffer_memory
+       ||!destroy_buffer||!free_memory||!map_memory||!unmap_memory
+       ||!flush_memory||!invalidate_memory||!create_pool||!destroy_pool
+       ||!allocate_cmds||!reset_cmd||!begin_cmd||!end_cmd||!barrier
+       ||!fill||!copy_buffer||!submit||!create_fence||!wait_fence
+       ||!reset_fence||!destroy_fence||!wait_idle) {
+        reportf("FAIL: required AHB BLOB Vulkan entrypoint missing.\n");
+        goto done;
+    }
+
+    VkPhysicalDeviceExternalBufferInfo external_info={
+        .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+        .handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+        .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+               VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .flags=0
+    };
+    VkExternalBufferProperties external_props={
+        .sType=VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES
+    };
+    get_external_buffer_properties(physical,&external_info,&external_props);
+    VkExternalMemoryProperties extmem=external_props.externalMemoryProperties;
+    reportf("AHB BLOB external VkBuffer properties: features=0x%x compatibleHandleTypes=0x%x.\n",
+            extmem.externalMemoryFeatures,extmem.compatibleHandleTypes);
+    if(!(extmem.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)
+       || !(extmem.compatibleHandleTypes&VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID)) {
+        reportf("BLOCKED: PanVK does not advertise importable Android hardware-buffer memory for this VkBuffer usage.\n");
+        outcome=0;
+        goto done;
+    }
+
+    VkAndroidHardwareBufferPropertiesANDROID ahb_props={
+        .sType=VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID
+    };
+    vr=get_ahb_properties(device,ahb,&ahb_props);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkGetAndroidHardwareBufferPropertiesANDROID(BLOB): %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    reportf("AHB BLOB Vulkan memory: allocationSize=%llu memoryTypeBits=0x%x.\n",
+            (unsigned long long)ahb_props.allocationSize,ahb_props.memoryTypeBits);
+    if(ahb_props.allocationSize<byte_size || ahb_props.memoryTypeBits==0) {
+        reportf("BLOCKED: AHB BLOB allocation size/type mask is insufficient for requested byte range.\n");
+        outcome=0;
+        goto done;
+    }
+
+    VkExternalMemoryBufferCreateInfo external_create={
+        .sType=VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID
+    };
+    VkBufferCreateInfo buffer_info={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext=&external_create,
+        .size=byte_size,
+        .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+               VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode=VK_SHARING_MODE_EXCLUSIVE
+    };
+    vr=create_buffer(device,&buffer_info,NULL,&ahb_buffer);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkCreateBuffer(AHB BLOB): %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkMemoryRequirements ahb_req={0};
+    get_buffer_requirements(device,ahb_buffer,&ahb_req);
+    uint32_t compatible_bits=ahb_req.memoryTypeBits&ahb_props.memoryTypeBits;
+    uint32_t ahb_type=UINT32_MAX;
+    for(uint32_t i=0;i<32;i++) if(compatible_bits&(1u<<i)) { ahb_type=i; break; }
+    reportf("AHB BLOB buffer requirements: size=%llu alignment=%llu reqBits=0x%x AHBbits=0x%x compatible=0x%x.\n",
+            (unsigned long long)ahb_req.size,(unsigned long long)ahb_req.alignment,
+            ahb_req.memoryTypeBits,ahb_props.memoryTypeBits,compatible_bits);
+    if(ahb_type==UINT32_MAX) {
+        reportf("BLOCKED: AHB BLOB has no memory type compatible with the Vulkan buffer.\n");
+        outcome=0;
+        goto done;
+    }
+
+    /* BLOB-backed VkBuffer imports are not dedicated allocations. */
+    VkImportAndroidHardwareBufferInfoANDROID import_ahb={
+        .sType=VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+        .buffer=ahb
+    };
+    VkMemoryAllocateInfo ahb_alloc={
+        .sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext=&import_ahb,
+        .allocationSize=ahb_props.allocationSize,
+        .memoryTypeIndex=ahb_type
+    };
+    vr=allocate_memory(device,&ahb_alloc,NULL,&ahb_memory);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkAllocateMemory(import AHB BLOB without dedicated allocation): %s (%d).\n",
+                vk_result_name(vr),vr);
+        goto done;
+    }
+    reportf("PASS: Vulkan imported the valid AHB BLOB through VK_ANDROID_external_memory_android_hardware_buffer.\n");
+    vr=bind_buffer_memory(device,ahb_buffer,ahb_memory,0);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: vkBindBufferMemory(AHB BLOB): %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    reportf("PASS: AHB BLOB VkBuffer memory bound at offset 0.\n");
+
+    VkBufferCreateInfo staging_info={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size=byte_size,
+        .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode=VK_SHARING_MODE_EXCLUSIVE
+    };
+    vr=create_buffer(device,&staging_info,NULL,&staging_buffer);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB GPU-read staging buffer creation: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkMemoryRequirements staging_req={0};
+    get_buffer_requirements(device,staging_buffer,&staging_req);
+    VkPhysicalDeviceMemoryProperties mem_props={0};
+    get_memory_properties(physical,&mem_props);
+    uint32_t staging_type=UINT32_MAX;
+    for(uint32_t i=0;i<mem_props.memoryTypeCount;i++) {
+        VkMemoryPropertyFlags flags=mem_props.memoryTypes[i].propertyFlags;
+        if(!(staging_req.memoryTypeBits&(1u<<i))
+           || !(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
+        if(staging_type==UINT32_MAX ||
+           ((flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+            && !(staging_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))) {
+            staging_type=i;
+            staging_flags=flags;
         }
-        return 0;
     }
-    reportf("PASS: independent DMA-BUF Vulkan device/context created.\n");
+    if(staging_type==UINT32_MAX) {
+        reportf("FAIL: no HOST_VISIBLE staging memory type for AHB BLOB GPU-read test.\n");
+        goto done;
+    }
+    VkMemoryAllocateInfo staging_alloc={
+        .sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize=staging_req.size,.memoryTypeIndex=staging_type
+    };
+    vr=allocate_memory(device,&staging_alloc,NULL,&staging_memory);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB staging memory allocation: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    vr=bind_buffer_memory(device,staging_buffer,staging_memory,0);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB staging memory bind: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    vr=map_memory(device,staging_memory,0,VK_WHOLE_SIZE,0,&staging_map);
+    if(vr!=VK_SUCCESS || !staging_map) {
+        reportf("FAIL: AHB BLOB staging memory map: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    staging_mapped=1;
+    reportf("AHB BLOB staging: memoryType=%u flags=0x%x mappedSize=%u.\n",
+            staging_type,staging_flags,byte_size);
 
-    PFN_vkDestroyDevice destroy_device = (PFN_vkDestroyDevice)get_device_proc_addr(device, "vkDestroyDevice");
-    PFN_vkGetDeviceQueue get_queue = (PFN_vkGetDeviceQueue)get_device_proc_addr(device, "vkGetDeviceQueue");
-    PFN_vkCreateBuffer create_buffer = (PFN_vkCreateBuffer)get_device_proc_addr(device, "vkCreateBuffer");
-    PFN_vkGetBufferMemoryRequirements get_buffer_requirements =
-            (PFN_vkGetBufferMemoryRequirements)get_device_proc_addr(device, "vkGetBufferMemoryRequirements");
-    PFN_vkAllocateMemory allocate_memory = (PFN_vkAllocateMemory)get_device_proc_addr(device, "vkAllocateMemory");
-    PFN_vkBindBufferMemory bind_buffer_memory = (PFN_vkBindBufferMemory)get_device_proc_addr(device, "vkBindBufferMemory");
-    PFN_vkDestroyBuffer destroy_buffer = (PFN_vkDestroyBuffer)get_device_proc_addr(device, "vkDestroyBuffer");
-    PFN_vkFreeMemory free_memory = (PFN_vkFreeMemory)get_device_proc_addr(device, "vkFreeMemory");
-    PFN_vkGetMemoryFdPropertiesKHR get_fd_properties =
-            (PFN_vkGetMemoryFdPropertiesKHR)get_device_proc_addr(device, "vkGetMemoryFdPropertiesKHR");
-    PFN_vkCreateCommandPool create_pool = (PFN_vkCreateCommandPool)get_device_proc_addr(device, "vkCreateCommandPool");
-    PFN_vkDestroyCommandPool destroy_pool = (PFN_vkDestroyCommandPool)get_device_proc_addr(device, "vkDestroyCommandPool");
-    PFN_vkAllocateCommandBuffers allocate_cmds =
-            (PFN_vkAllocateCommandBuffers)get_device_proc_addr(device, "vkAllocateCommandBuffers");
-    PFN_vkBeginCommandBuffer begin_cmd = (PFN_vkBeginCommandBuffer)get_device_proc_addr(device, "vkBeginCommandBuffer");
-    PFN_vkEndCommandBuffer end_cmd = (PFN_vkEndCommandBuffer)get_device_proc_addr(device, "vkEndCommandBuffer");
-    PFN_vkCmdPipelineBarrier barrier = (PFN_vkCmdPipelineBarrier)get_device_proc_addr(device, "vkCmdPipelineBarrier");
-    PFN_vkCmdFillBuffer fill = (PFN_vkCmdFillBuffer)get_device_proc_addr(device, "vkCmdFillBuffer");
-    PFN_vkQueueSubmit submit = (PFN_vkQueueSubmit)get_device_proc_addr(device, "vkQueueSubmit");
-    PFN_vkCreateFence create_fence = (PFN_vkCreateFence)get_device_proc_addr(device, "vkCreateFence");
-    PFN_vkWaitForFences wait_fence = (PFN_vkWaitForFences)get_device_proc_addr(device, "vkWaitForFences");
-    PFN_vkDestroyFence destroy_fence = (PFN_vkDestroyFence)get_device_proc_addr(device, "vkDestroyFence");
-    PFN_vkDeviceWaitIdle wait_idle = (PFN_vkDeviceWaitIdle)get_device_proc_addr(device, "vkDeviceWaitIdle");
-
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
-    VkQueue queue = VK_NULL_HANDLE;
-    int cpu_locked = 0;
-    int submitted = 0;
-    void *cpu = NULL;
-    int outcome = -1;
-
-    if (!destroy_device || !get_queue || !create_buffer || !get_buffer_requirements ||
-            !allocate_memory || !bind_buffer_memory || !destroy_buffer || !free_memory ||
-            !get_fd_properties || !create_pool || !destroy_pool || !allocate_cmds ||
-            !begin_cmd || !end_cmd || !barrier || !fill || !submit || !create_fence ||
-            !wait_fence || !destroy_fence || !wait_idle) {
-        reportf("FAIL: required DMA-BUF buffer Vulkan entrypoint missing.\n");
+    get_queue(device,queue_family,0,&queue);
+    if(queue==VK_NULL_HANDLE) {
+        reportf("FAIL: AHB BLOB graphics queue is NULL.\n");
+        goto done;
+    }
+    VkCommandPoolCreateInfo pool_info={
+        .sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex=queue_family
+    };
+    vr=create_pool(device,&pool_info,NULL,&pool);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB command pool: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkCommandBufferAllocateInfo cmd_info={
+        .sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1
+    };
+    vr=allocate_cmds(device,&cmd_info,&cmd);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB command buffer: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkFenceCreateInfo fence_info={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    vr=create_fence(device,&fence_info,NULL,&fence);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB fence: %s (%d).\n",vk_result_name(vr),vr);
         goto done;
     }
 
-    VkPhysicalDeviceExternalBufferInfo external_info = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .flags = 0,
-    };
-    VkExternalBufferProperties external_props = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES,
-    };
-    get_external_buffer_properties(physical, &external_info, &external_props);
-    VkExternalMemoryProperties extmem = external_props.externalMemoryProperties;
-    reportf("DMA-BUF external VkBuffer properties: features=0x%x compatibleHandleTypes=0x%x.\n",
-            extmem.externalMemoryFeatures, extmem.compatibleHandleTypes);
-    if ((extmem.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0 ||
-            (extmem.compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) == 0) {
-        reportf("BLOCKED: PanVK does not advertise importable DMA-BUF memory for storage/transfer VkBuffer usage.\n");
-        outcome = 0;
+    /* Direction A: CPU writes initial bytes, GPU fills the imported BLOB, CPU verifies all words. */
+    vr=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,-1,NULL,&ahb_cpu);
+    if(vr!=0 || !ahb_cpu) {
+        reportf("FAIL: AHB BLOB CPU prefill lock returned %d.\n",vr);
         goto done;
     }
+    ahb_cpu_locked=1;
+    memset(ahb_cpu,0x5a,byte_size);
+    ar=AHardwareBuffer_unlock(ahb,NULL);
+    ahb_cpu_locked=0;
+    ahb_cpu=NULL;
+    if(ar!=0) {
+        reportf("FAIL: AHB BLOB CPU prefill unlock returned %d.\n",ar);
+        goto done;
+    }
+    vr=begin_cmd(cmd,&(VkCommandBufferBeginInfo){
+        .sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    });
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: begin AHB BLOB GPU-write command: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkBufferMemoryBarrier acquire_write={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=0,.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+        .srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .dstQueueFamilyIndex=queue_family,
+        .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
+    };
+    barrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,0,NULL,1,&acquire_write,0,NULL);
+    const uint32_t write_pattern=0xa55a3cc3u;
+    fill(cmd,ahb_buffer,0,VK_WHOLE_SIZE,write_pattern);
+    VkBufferMemoryBarrier release_write={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=0,
+        .srcQueueFamilyIndex=queue_family,
+        .dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
+    };
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            0,0,NULL,1,&release_write,0,NULL);
+    vr=end_cmd(cmd);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: end AHB BLOB GPU-write command: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkSubmitInfo submit_info={
+        .sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount=1,.pCommandBuffers=&cmd
+    };
+    vr=submit(queue,1,&submit_info,fence);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB GPU-write queue submit: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    submitted=1;
+    vr=wait_fence(device,1,&fence,VK_TRUE,10000000000ULL);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB GPU-write fence: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    reportf("INFO: AHB BLOB GPU-write fence signalled; validating every 32-bit word.\n");
+    vr=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,-1,NULL,&ahb_cpu);
+    if(vr!=0 || !ahb_cpu) {
+        reportf("FAIL: AHB BLOB CPU read lock after GPU fill returned %d.\n",vr);
+        goto done;
+    }
+    ahb_cpu_locked=1;
+    size_t bad_words=0,first_bad_word=SIZE_MAX;
+    for(size_t i=0;i<(size_t)byte_size/4u;i++) {
+        uint32_t observed=0;
+        memcpy(&observed,(const uint8_t *)ahb_cpu+i*4u,4u);
+        if(observed!=write_pattern) {
+            if(first_bad_word==SIZE_MAX) first_bad_word=i;
+            bad_words++;
+        }
+    }
+    uint32_t sample0=0,sample1=0,sample2=0,sample3=0;
+    memcpy(&sample0,ahb_cpu,4);
+    memcpy(&sample1,(const uint8_t *)ahb_cpu+byte_size/4u,4);
+    memcpy(&sample2,(const uint8_t *)ahb_cpu+byte_size/2u,4);
+    memcpy(&sample3,(const uint8_t *)ahb_cpu+byte_size-4u,4);
+    ar=AHardwareBuffer_unlock(ahb,NULL);
+    ahb_cpu_locked=0;
+    ahb_cpu=NULL;
+    if(ar!=0) {
+        reportf("FAIL: AHB BLOB CPU unlock after GPU fill returned %d.\n",ar);
+        goto done;
+    }
+    reportf("AHB BLOB GPU-fill samples: %08x %08x %08x %08x expected=%08x; badWords=%llu/%u.\n",
+            sample0,sample1,sample2,sample3,write_pattern,
+            (unsigned long long)bad_words,byte_size/4u);
+    gpu_write_pass=(bad_words==0);
+    reportf("AHB BLOB GPU WRITE -> CPU READBACK: %s.\n",gpu_write_pass?"PASS":"FAIL");
 
-    uint32_t selected_fd_bits = 0;
-    for (int i = 0; i < handle->numFds; i++) {
-        int fd = handle->data[i];
-        if (fd < 0) continue;
-        VkMemoryFdPropertiesKHR fd_props = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
+    /* Direction B: CPU writes a nontrivial byte sequence, GPU copies it into a normal
+     * HOST_VISIBLE buffer. This proves GPU reads the AHB, not only that it can import it. */
+    vr=AHardwareBuffer_lock(ahb,AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,-1,NULL,&ahb_cpu);
+    if(vr!=0 || !ahb_cpu) {
+        reportf("FAIL: AHB BLOB CPU pattern lock returned %d.\n",vr);
+        goto done;
+    }
+    ahb_cpu_locked=1;
+    uint8_t *input=(uint8_t *)ahb_cpu;
+    for(uint32_t i=0;i<byte_size;i++)
+        input[i]=(uint8_t)((i*37u+(i>>8)+0x29u)&0xffu);
+    ar=AHardwareBuffer_unlock(ahb,NULL);
+    ahb_cpu_locked=0;
+    ahb_cpu=NULL;
+    if(ar!=0) {
+        reportf("FAIL: AHB BLOB CPU pattern unlock returned %d.\n",ar);
+        goto done;
+    }
+    memset(staging_map,0xcd,byte_size);
+    if(!(staging_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange flush_range={
+            .sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory=staging_memory,.offset=0,.size=VK_WHOLE_SIZE
         };
-        VkResult fr = get_fd_properties(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-                                        fd, &fd_props);
-        reportf("DMA-BUF fd[%d] vkGetMemoryFdPropertiesKHR: %s (%d), memoryTypeBits=0x%x.\n",
-                i, vk_result_name(fr), fr, fr == VK_SUCCESS ? fd_props.memoryTypeBits : 0);
-        if (fd == largest_fd && fr == VK_SUCCESS)
-            selected_fd_bits = fd_props.memoryTypeBits;
+        vr=flush_memory(device,1,&flush_range);
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: flush AHB BLOB staging sentinel: %s (%d).\n",vk_result_name(vr),vr);
+            goto done;
+        }
     }
-    if (selected_fd_bits == 0) {
-        reportf("BLOCKED: largest DMA-BUF FD is not importable according to vkGetMemoryFdPropertiesKHR.\n");
-        outcome = 0;
+    vr=reset_cmd(cmd,0);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: reset AHB BLOB command buffer: %s (%d).\n",vk_result_name(vr),vr);
         goto done;
     }
-
-    VkExternalMemoryBufferCreateInfo external_create = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    vr=reset_fence(device,1,&fence);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: reset AHB BLOB fence: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    vr=begin_cmd(cmd,&(VkCommandBufferBeginInfo){
+        .sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    });
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: begin AHB BLOB GPU-read command: %s (%d).\n",vk_result_name(vr),vr);
+        goto done;
+    }
+    VkBufferMemoryBarrier acquire_read={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=0,.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT,
+        .srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .dstQueueFamilyIndex=queue_family,
+        .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
     };
-    VkBufferCreateInfo buffer_info = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = &external_create,
-        .size = logical_size,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    barrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,0,NULL,1,&acquire_read,0,NULL);
+    VkBufferCopy copy_region={.srcOffset=0,.dstOffset=0,.size=byte_size};
+    copy_buffer(cmd,ahb_buffer,staging_buffer,1,&copy_region);
+    VkBufferMemoryBarrier staging_host_barrier={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask=VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .buffer=staging_buffer,.offset=0,.size=VK_WHOLE_SIZE
     };
-    vr = create_buffer(device, &buffer_info, NULL, &buffer);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: vkCreateBuffer(DMA-BUF): %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-    VkMemoryRequirements req;
-    memset(&req, 0, sizeof(req));
-    get_buffer_requirements(device, buffer, &req);
-    uint32_t compatible = req.memoryTypeBits & selected_fd_bits;
-    uint32_t memory_type = UINT32_MAX;
-    for (uint32_t i = 0; i < 32; i++) {
-        if (compatible & (1u << i)) { memory_type = i; break; }
-    }
-    reportf("DMA-BUF VkBuffer memory requirements: size=%llu alignment=%llu reqBits=0x%x fdBits=0x%x compatible=0x%x.\n",
-            (unsigned long long)req.size, (unsigned long long)req.alignment,
-            req.memoryTypeBits, selected_fd_bits, compatible);
-    if (memory_type == UINT32_MAX || req.size == 0 || req.size > (VkDeviceSize)largest_fd_size) {
-        reportf("BLOCKED: no compatible memory type or Vulkan buffer requirement exceeds the selected DMA-BUF size.\n");
-        outcome = 0;
-        goto done;
-    }
-
-    int import_fd = fcntl(largest_fd, F_DUPFD_CLOEXEC, 0);
-    if (import_fd < 0) {
-        reportf("FAIL: duplicating DMA-BUF FD failed (errno=%d).\n", errno);
-        goto done;
-    }
-    VkMemoryDedicatedAllocateInfo dedicated = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
-        .buffer = buffer,
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+            0,0,NULL,1,&staging_host_barrier,0,NULL);
+    VkBufferMemoryBarrier release_read={
+        .sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT,.dstAccessMask=0,
+        .srcQueueFamilyIndex=queue_family,
+        .dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .buffer=ahb_buffer,.offset=0,.size=VK_WHOLE_SIZE
     };
-    VkImportMemoryFdInfoKHR import_info = {
-        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
-        .pNext = &dedicated,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-        .fd = import_fd,
-    };
-    VkMemoryAllocateInfo allocation = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .pNext = &import_info,
-        .allocationSize = req.size,
-        .memoryTypeIndex = memory_type,
-    };
-    vr = allocate_memory(device, &allocation, NULL, &memory);
-    if (vr != VK_SUCCESS) {
-        close(import_fd);
-        reportf("FAIL: vkAllocateMemory(import DMA-BUF into VkBuffer): %s (%d).\n", vk_result_name(vr), vr);
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            0,0,NULL,1,&release_read,0,NULL);
+    vr=end_cmd(cmd);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: end AHB BLOB GPU-read command: %s (%d).\n",vk_result_name(vr),vr);
         goto done;
     }
-    reportf("PASS: selected DMA-BUF FD imported into a dedicated VkDeviceMemory object.\n");
-    vr = bind_buffer_memory(device, buffer, memory, 0);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: vkBindBufferMemory(DMA-BUF): %s (%d).\n", vk_result_name(vr), vr);
+    vr=submit(queue,1,&submit_info,fence);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB GPU-read queue submit: %s (%d).\n",vk_result_name(vr),vr);
         goto done;
     }
-    reportf("PASS: DMA-BUF-backed VkBuffer bind completed.\n");
-
-    int ar = AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, -1, NULL, &cpu);
-    if (ar != 0 || !cpu) {
-        reportf("FAIL: AHardwareBuffer CPU prefill lock returned %d.\n", ar);
+    submitted=1;
+    vr=wait_fence(device,1,&fence,VK_TRUE,10000000000ULL);
+    if(vr!=VK_SUCCESS) {
+        reportf("FAIL: AHB BLOB GPU-read fence: %s (%d).\n",vk_result_name(vr),vr);
         goto done;
     }
-    cpu_locked = 1;
-    memset(cpu, 0x5a, (size_t)logical_size);
-    ar = AHardwareBuffer_unlock(ahb, NULL);
-    cpu_locked = 0;
-    cpu = NULL;
-    if (ar != 0) {
-        reportf("FAIL: AHardwareBuffer CPU prefill unlock returned %d.\n", ar);
-        goto done;
+    if(!(staging_flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange invalidate_range={
+            .sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory=staging_memory,.offset=0,.size=VK_WHOLE_SIZE
+        };
+        vr=invalidate_memory(device,1,&invalidate_range);
+        if(vr!=VK_SUCCESS) {
+            reportf("FAIL: invalidate AHB BLOB staging memory: %s (%d).\n",vk_result_name(vr),vr);
+            goto done;
+        }
     }
-
-    get_queue(device, queue_family, 0, &queue);
-    if (queue == VK_NULL_HANDLE) {
-        reportf("FAIL: DMA-BUF test graphics queue is NULL.\n");
-        goto done;
+    size_t bad_bytes=0,first_bad_byte=SIZE_MAX;
+    const uint8_t *copied=(const uint8_t *)staging_map;
+    for(uint32_t i=0;i<byte_size;i++) {
+        uint8_t expected=(uint8_t)((i*37u+(i>>8)+0x29u)&0xffu);
+        if(copied[i]!=expected) {
+            if(first_bad_byte==SIZE_MAX) first_bad_byte=i;
+            bad_bytes++;
+        }
     }
-    VkCommandPoolCreateInfo pool_info = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-        .queueFamilyIndex = queue_family,
-    };
-    vr = create_pool(device, &pool_info, NULL, &pool);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: DMA-BUF test command-pool creation: %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-    VkCommandBufferAllocateInfo cmd_info = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = pool,
-        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1,
-    };
-    vr = allocate_cmds(device, &cmd_info, &cmd);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: DMA-BUF test command-buffer allocation: %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-    VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    vr = create_fence(device, &fence_info, NULL, &fence);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: DMA-BUF test fence creation: %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-    VkCommandBufferBeginInfo begin_info = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    };
-    vr = begin_cmd(cmd, &begin_info);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: DMA-BUF test begin command buffer: %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-
-    VkBufferMemoryBarrier acquire = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-        .srcAccessMask = 0,
-        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
-        .dstQueueFamilyIndex = queue_family,
-        .buffer = buffer,
-        .offset = 0,
-        .size = VK_WHOLE_SIZE,
-    };
-    barrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0, 0, NULL, 1, &acquire, 0, NULL);
-    const uint32_t pattern = 0xa55a3cc3u;
-    fill(cmd, buffer, 0, VK_WHOLE_SIZE, pattern);
-    VkBufferMemoryBarrier release = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .dstAccessMask = 0,
-        .srcQueueFamilyIndex = queue_family,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
-        .buffer = buffer,
-        .offset = 0,
-        .size = VK_WHOLE_SIZE,
-    };
-    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-            0, 0, NULL, 1, &release, 0, NULL);
-    vr = end_cmd(cmd);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: DMA-BUF test end command buffer: %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-    VkSubmitInfo submit_info = {
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &cmd,
-    };
-    vr = submit(queue, 1, &submit_info, fence);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: DMA-BUF test queue submit: %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-    submitted = 1;
-    vr = wait_fence(device, 1, &fence, VK_TRUE, 10000000000ULL);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: DMA-BUF test fence wait: %s (%d).\n", vk_result_name(vr), vr);
-        goto done;
-    }
-    reportf("INFO: raw DMA-BUF VkBuffer fence signalled; byte readback is the pass criterion.\n");
-
-    ar = AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1, NULL, &cpu);
-    if (ar != 0 || !cpu) {
-        reportf("FAIL: AHardwareBuffer CPU readback lock returned %d.\n", ar);
-        goto done;
-    }
-    cpu_locked = 1;
-    const uint64_t offsets[4] = {0, logical_size / 4u, logical_size / 2u, logical_size - 4u};
-    uint32_t observed[4] = {0,0,0,0};
-    int match = 1;
-    for (uint32_t i = 0; i < 4; i++) {
-        memcpy(&observed[i], (const uint8_t *)cpu + offsets[i], sizeof(uint32_t));
-        if (observed[i] != pattern) match = 0;
-    }
-    ar = AHardwareBuffer_unlock(ahb, NULL);
-    cpu_locked = 0;
-    cpu = NULL;
-    if (ar != 0) {
-        reportf("FAIL: AHardwareBuffer CPU readback unlock returned %d.\n", ar);
-        goto done;
-    }
-    reportf("DMA-BUF VkBuffer samples: %08x %08x %08x %08x; expected all %08x.\n",
-            observed[0], observed[1], observed[2], observed[3], pattern);
-    if (!match) {
-        reportf("FAIL: GPU fill through imported raw DMA-BUF did not reach CPU-visible AHardwareBuffer bytes.\n");
-        goto done;
-    }
-    reportf("PASS: raw DMA-BUF VkBuffer GPU fill matched 4/4 CPU-readback samples.\n");
-    outcome = 1;
+    uint32_t read0=0,read1=0,read2=0,read3=0;
+    memcpy(&read0,copied,4);
+    memcpy(&read1,copied+byte_size/4u,4);
+    memcpy(&read2,copied+byte_size/2u,4);
+    memcpy(&read3,copied+byte_size-4u,4);
+    reportf("AHB BLOB GPU-copy samples: %08x %08x %08x %08x; badBytes=%llu/%u.\n",
+            read0,read1,read2,read3,(unsigned long long)bad_bytes,byte_size);
+    if(bad_bytes && first_bad_byte!=SIZE_MAX)
+        reportf("AHB BLOB first GPU-copy mismatch: offset=%llu expected=%02x observed=%02x.\n",
+                (unsigned long long)first_bad_byte,
+                (unsigned)((first_bad_byte*37u+(first_bad_byte>>8)+0x29u)&0xffu),
+                copied[first_bad_byte]);
+    gpu_read_pass=(bad_bytes==0);
+    reportf("AHB BLOB CPU WRITE -> GPU COPY -> CPU READBACK: %s.\n",gpu_read_pass?"PASS":"FAIL");
 
 done:
-    if (cpu_locked && cpu) (void)AHardwareBuffer_unlock(ahb, NULL);
-    if (submitted && wait_idle) (void)wait_idle(device);
-    if (fence && destroy_fence) destroy_fence(device, fence, NULL);
-    if (pool && destroy_pool) destroy_pool(device, pool, NULL);
-    if (buffer && destroy_buffer) destroy_buffer(device, buffer, NULL);
-    if (memory && free_memory) free_memory(device, memory, NULL);
-    if (device && destroy_device) destroy_device(device, NULL);
-    if (outcome == 1)
-        reportf("AHB DMA-BUF BUFFER ACCESS RESULT: PASS\n");
-    else if (outcome == 0)
-        reportf("AHB DMA-BUF BUFFER ACCESS RESULT: BLOCKED\n");
+    if(ahb_cpu_locked && ahb_cpu) (void)AHardwareBuffer_unlock(ahb,NULL);
+    if(submitted && wait_idle) (void)wait_idle(device);
+    if(staging_mapped && staging_memory!=VK_NULL_HANDLE) unmap_memory(device,staging_memory);
+    if(fence!=VK_NULL_HANDLE && destroy_fence) destroy_fence(device,fence,NULL);
+    if(pool!=VK_NULL_HANDLE && destroy_pool) destroy_pool(device,pool,NULL);
+    if(staging_buffer!=VK_NULL_HANDLE && destroy_buffer) destroy_buffer(device,staging_buffer,NULL);
+    if(ahb_buffer!=VK_NULL_HANDLE && destroy_buffer) destroy_buffer(device,ahb_buffer,NULL);
+    if(staging_memory!=VK_NULL_HANDLE && free_memory) free_memory(device,staging_memory,NULL);
+    if(ahb_memory!=VK_NULL_HANDLE && free_memory) free_memory(device,ahb_memory,NULL);
+    if(device!=VK_NULL_HANDLE && destroy_device) destroy_device(device,NULL);
+    AHardwareBuffer_release(ahb);
+
+    int passed=gpu_write_pass && gpu_read_pass;
+    if(passed)
+        reportf("AHB BLOB BUFFER CASE RESULT: PASS (GPU write and GPU read independently verified).\n");
     else
-        reportf("AHB DMA-BUF BUFFER ACCESS RESULT: FAIL\n");
-    return outcome == 1;
+        reportf("AHB BLOB BUFFER CASE RESULT: FAIL (GPU write=%s, GPU read=%s).\n",
+                gpu_write_pass?"PASS":"FAIL",gpu_read_pass?"PASS":"FAIL");
+    return passed;
+}
+
+static void
+run_ahb_blob_buffer_battery(
+        PFN_vkCreateDevice create_device_fn,
+        PFN_vkGetDeviceProcAddr get_device_proc_addr,
+        PFN_vkGetPhysicalDeviceExternalBufferProperties get_external_buffer_properties,
+        PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
+        VkPhysicalDevice physical, uint32_t queue_family)
+{
+    const uint32_t sizes[]={64u*1024u,256u*1024u,1024u*1024u};
+    uint32_t passed=0,failed=0,blocked=0;
+    reportf("\n============================================================\n");
+    reportf("VALID AHB BLOB / GPU_DATA_BUFFER IMPORT AND BIDIRECTIONAL GPU ACCESS\n");
+    reportf("============================================================\n");
+    reportf("This suite uses the Android AHB import extension, not raw DMA-BUF FD import.\n");
+    for(uint32_t i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++) {
+        int result=run_ahb_blob_buffer_case(create_device_fn,get_device_proc_addr,
+                get_external_buffer_properties,get_memory_properties,
+                physical,queue_family,sizes[i],i+1);
+        if(result) passed++;
+        else failed++;
+    }
+    reportf("AHB BLOB BUFFER BATTERY SUMMARY: %u/%u passed; %u failed; %u blocked.\n",
+            passed,(unsigned)(sizeof(sizes)/sizeof(sizes[0])),failed,blocked);
 }
 
 static void *load_symbol(void *library, const char *name) {
@@ -1139,7 +1608,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         unlink(mesa_log_path);
         setenv("MESA_LOG_FILE", mesa_log_path, 1);
         setenv("MESA_LOG_LEVEL", "debug", 1);
-        setenv("PANVK_DEBUG", "startup,trace,dump", 1);
+        setenv("PANVK_DEBUG", "startup,trace,cs", 1);
     } else {
         mesa_log_path[0] = '\0';
     }
@@ -1644,11 +2113,15 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
     reportf("PASS: AHB-backed VkImage memory bound successfully.\n");
-    if (!run_ahb_gpu_write_readback(device, get_device_proc_addr, image, ahb, &actual_desc, queue_family)) {
-        reportf("AHB GPU WRITE/CPU READBACK RESULT: FAIL\n");
+    PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties =
+            (PFN_vkGetPhysicalDeviceMemoryProperties)icd_gipa(
+                    instance, "vkGetPhysicalDeviceMemoryProperties");
+    if (!run_ahb_gpu_write_readback(device, get_device_proc_addr, physicals[0],
+            get_memory_properties, image, ahb, &actual_desc, queue_family)) {
+        reportf("AHB IMPORT + GPU ACCESS PROBE RESULT: FAIL (independent Vulkan staging readback did not match).\n");
         goto ahb_probe_cleanup;
     }
-    reportf("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS\n");
+    reportf("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS (GPU writes verified through ordinary Vulkan staging buffer).\n");
 
 ahb_probe_cleanup:
     if (device_created && device_wait_idle) device_wait_idle(device);
@@ -1666,12 +2139,14 @@ ahb_probe_cleanup:
         device_created = 0;
     }
     if (ahb != NULL) {
-        reportf("Raw DMA-BUF diagnostic selected largest FD %d.\n", ahb_dma_buf_fd);
-        run_ahb_dma_buf_buffer_probe(
+        reportf("AHB image largest-FD fallback candidate=%d (image import result above is independent of BLOB test).\n",
+                ahb_dma_buf_fd);
+        PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties =
+                (PFN_vkGetPhysicalDeviceMemoryProperties)icd_gipa(
+                        instance, "vkGetPhysicalDeviceMemoryProperties");
+        run_ahb_blob_buffer_battery(
                 create_device, get_device_proc_addr, get_external_buffer_properties,
-                physicals[0], queue_family, library, ahb, &actual_desc,
-                dma_buf_extension_found, external_memory_fd_extension_found,
-                foreign_queue_extension_found);
+                get_memory_properties, physicals[0], queue_family);
     }
     if (instance != VK_NULL_HANDLE && destroy_instance) destroy_instance(instance, NULL);
     if (ahb != NULL) AHardwareBuffer_release(ahb);
