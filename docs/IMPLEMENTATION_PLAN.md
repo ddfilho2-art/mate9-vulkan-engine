@@ -132,6 +132,22 @@ Required sub-gates:
 6. Only after the above passes, benchmark frame pacing and decide whether a CPU-copy present path is useful enough for games. This WSI approach may use a CPU copy even though the scene itself is GPU-rendered; it is not zero-copy scanout.
 
 Device-specific risk: the actual board reports `ro.hardware=hi3660`, not a `kirin*` string. Do not assume existing Kirin-specific gralloc usage heuristics will select the right layout for this phone. Measure and validate on-device.
+## Consolidated diagnostic battery — source/build validation pending, device validation pending
+
+The "BATERIA COMPLETA: Kbase + PanVK + AHB (3 ciclos)" action now runs the non-Surface gates in one sequential pass and writes one TXT report. A failure in one AHB cycle does not suppress the later AHB cycles or the unrelated compute/offscreen gates.
+
+Sequence:
+1. Record Android identity and app UID; open Kbase read/write and query JM UAPI / GET_GPUPROPS.
+2. Run the existing PanVK initialization cycle: 300 compute submissions/fences and 100 offscreen draws with exact readbacks.
+3. Recreate the instance/device and repeat the compute/offscreen cycle (600 dispatches and 200 draws across both successful cycles).
+4. Run three independent AHB allocation/import/image-bind/GPU-access cycles. Each cycle queries `VkAndroidHardwareBufferFormatPropertiesANDROID`, the correct RGBA8 optimal format features via `vkGetPhysicalDeviceFormatProperties2`, and importability/compatibility via `vkGetPhysicalDeviceImageFormatProperties2` with `VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID`.
+5. In each AHB cycle, perform five GPU color clears (green/red/blue/white/black), explicitly transfer image ownership from `VK_QUEUE_FAMILY_FOREIGN_EXT` to the PanVK graphics queue and back, wait for a fence, and verify five CPU-readback sample pixels after each clear. This yields 25 sample-pixel comparisons per AHB cycle, 75 across three cycles if all pass.
+6. Record process PSS/native-heap deltas and a per-cycle AHB summary. Continue later AHB cycles after a previous AHB cycle fails so recovery/repeatability is visible.
+
+The Surface CPU-copy test remains a separate button for now. It has an intermittent BufferQueue teardown / `EINVAL` problem and must not terminate or contaminate the deterministic compute/AHB suite. A lifecycle-safe cancel/join fix and repeat-present matrix will be a separate stage before adding it to the automatic suite. The suite does not claim a Vulkan swapchain.
+
+**Current status:** implementation committed in branch `bringup/mate9-android-wsi`; APK build and Mate 9 execution are pending. Do not mark GPU/AHB access as PASS merely because compilation succeeds. The previous Gate 5B-1 allocation/import/bind handset evidence remains PASS, but the new five-color GPU write/readback sub-gate requires a new report from the Mate 9.
+
 ## Gate 5 — Native Android Vulkan WSI / swapchain
 
 Android's platform Vulkan loader owns VK_KHR_surface, VK_KHR_android_surface and VK_KHR_swapchain, and discovers the system ICD through the Vulkan HAL. An ordinary APK cannot replace that HAL discovery. Our existing direct dlopen path intentionally bypasses the platform loader, so it cannot inherit the platform's Android Surface/Swapchain wrappers.
