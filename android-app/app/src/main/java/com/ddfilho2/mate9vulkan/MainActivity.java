@@ -65,27 +65,42 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
 
+        // The whole diagnostics page scrolls. The TXT action stays pinned outside it.
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+
+        ScrollView pageScroll = new ScrollView(this);
+        pageScroll.setFillViewport(true);
+        pageScroll.setVerticalScrollBarEnabled(true);
+        pageScroll.setScrollbarFadingEnabled(false);
+        pageScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
+        pageScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        root.addView(pageScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout pageContent = new LinearLayout(this);
+        pageContent.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(14);
-        root.setPadding(pad, pad, pad, pad);
+        pageContent.setPadding(pad, pad, pad, pad);
+        pageScroll.addView(pageContent, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         TextView title = new TextView(this);
         title.setText("Mate 9 Vulkan Diagnostics");
         title.setTextSize(21);
-        root.addView(title);
+        pageContent.addView(title);
 
         TextView warning = new TextView(this);
-        warning.setText("Diagnóstico local, sem permissões especiais. A consulta Kbase usa somente a negociação JM e a leitura de propriedades oficiais; não submete trabalhos à GPU.");
+        warning.setText("Diagnóstico local, sem permissões especiais. A consulta Kbase usa somente a negociação JM e a leitura de propriedades oficiais; não submete trabalhos à GPU. Role esta tela para acessar os controles; o botão Salvar relatório TXT permanece fixo abaixo.");
         warning.setTextSize(13);
         warning.setPadding(0, dp(8), 0, dp(8));
-        root.addView(warning);
+        pageContent.addView(warning);
 
         TextView surfaceLabel = new TextView(this);
         surfaceLabel.setText("Prévia Android: imagem renderizada no PanVK offscreen e copiada para a Surface pela CPU. Não é VK_KHR_swapchain.");
         surfaceLabel.setTextSize(12);
         surfaceLabel.setPadding(0, dp(4), 0, dp(4));
-        root.addView(surfaceLabel);
+        pageContent.addView(surfaceLabel);
 
         surfacePreview = new SurfaceView(this);
         surfacePreview.setKeepScreenOn(true);
@@ -120,28 +135,44 @@ public final class MainActivity extends Activity {
                 appendReport("Surface lifecycle: destroyed.\n");
             }
         });
-        root.addView(surfacePreview, new LinearLayout.LayoutParams(
+        pageContent.addView(surfacePreview, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(148)));
 
-        addButton(root, "Atualizar informações", v -> refresh());
-        addButton(root, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
-        addButton(root, "Executar bateria de testes", v -> runSelfTests());
-        addButton(root, "Testar apresentação Android (300 frames)", v -> runSurfacePresentationTest());
-        addButton(root, "Testar AHardwareBuffer + importação PanVK", v -> runAhbImportProbe());
-        addButton(root, "Testar abertura do Kbase", v -> testKbase());
-        addButton(root, "Salvar relatório TXT", v -> saveReport());
-        addButton(root, "Copiar relatório", v -> copyReport());
-        addButton(root, "Compartilhar relatório", v -> shareReport());
+        addButton(pageContent, "Atualizar informações", v -> refresh());
+        addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
+        addButton(pageContent, "Executar bateria de testes", v -> runSelfTests());
+        addButton(pageContent, "Testar apresentação Android (300 frames)", v -> runSurfacePresentationTest());
+        addButton(pageContent, "Testar AHardwareBuffer + importação PanVK", v -> runAhbImportProbe());
+        addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
+        addButton(pageContent, "Copiar relatório", v -> copyReport());
+        addButton(pageContent, "Compartilhar relatório", v -> shareReport());
 
-        ScrollView scroll = new ScrollView(this);
+        TextView reportLabel = new TextView(this);
+        reportLabel.setText("Relatório de diagnóstico");
+        reportLabel.setTextSize(14);
+        reportLabel.setPadding(0, dp(12), 0, dp(4));
+        pageContent.addView(reportLabel);
+
+        ScrollView reportScroll = new ScrollView(this);
+        reportScroll.setVerticalScrollBarEnabled(true);
+        reportScroll.setScrollbarFadingEnabled(false);
+        reportScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
         reportView = new TextView(this);
         reportView.setTextSize(12);
         reportView.setTextIsSelectable(true);
         reportView.setTypeface(android.graphics.Typeface.MONOSPACE);
         reportView.setPadding(0, dp(8), 0, dp(16));
-        scroll.addView(reportView);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        reportScroll.addView(reportView);
+        pageContent.addView(reportScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(240)));
+
+        Button saveReportButton = new Button(this);
+        saveReportButton.setText("Salvar relatório TXT");
+        saveReportButton.setOnClickListener(v -> saveReport());
+        LinearLayout.LayoutParams saveButtonParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        saveButtonParams.setMargins(dp(12), dp(4), dp(12), dp(8));
+        root.addView(saveReportButton, saveButtonParams);
 
         setContentView(root);
         refresh();
