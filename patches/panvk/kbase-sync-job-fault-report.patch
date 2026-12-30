@@ -50,7 +50,7 @@ index 0000000..0000000 100644
     const uint64_t base_flags = 0xfull | BASE_MEM_SAME_VA;
     const uint64_t csf_cands[] = {
        base_flags | BASE_MEM_COHERENT_LOCAL | BASE_MEM_IMPORT_SHARED,
-@@ -1,13 +1,18 @@
+@@ -1,15 +1,19 @@
        for (unsigned r = cur + 1; ret && errno == ENOTTY && r < ARRAY_SIZE(import_reqs); r++) {
           memset(&req, 0, sizeof(req));
           req.in.flags = cands[i];
@@ -70,7 +70,7 @@ index 0000000..0000000 100644
           p_atomic_set(first, i);
           if (debug_get_bool_option("KBASE_CSF_DEBUG", false))
              mesa_logi("kbase: MEM_IMPORT flags 0x%" PRIx64 " -> 0x%" PRIx64, cands[i],
-@@ -1,5 +1,8 @@
+@@ -1,4 +1,7 @@
     }
     *pages_out = pages;
 +   mesa_logi("kbase: R3 dma-buf import mapped fd=%d anchor=%p gpu_va=0x%" PRIx64
