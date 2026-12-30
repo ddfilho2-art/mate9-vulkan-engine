@@ -1,5 +1,32 @@
 # Implementation plan and acceptance gates
 
+## Diagnostic round 4 — handset evidence (2026-12-30, Mate 9 MHA-AL00)
+
+Package: `com.ddfilho2.mate9vulkan.surfaceprobe.round4`, app UID 10213, Android 9 / API 28. The imported ICD remained pinned at SHA-256 `30c5c5df37c14125bd790515af83ff5710db7a12a6f18f32ed1c8e71cb3b2b22`.
+
+- **Kbase and normal PanVK path: PASS.** JM UAPI 11.10 and GET_GPUPROPS pass; GPU ID `0x60a00002`. Both PanVK initialization cycles pass 300/300 compute dispatches with exact `0x12345678` readback, 100/100 offscreen draws, expected center/background pixels, and ordinary-image clear controls.
+- **RGBA8/AHB capability queries: PASS.** Five queried external usage combinations report importable/compatible AHB support. RGBA8 optimal features are `0xdd83`; required color/transfer mask `0xc080` is present. The LINEAR DRM modifier is advertised with the required features.
+- **AHB RGBA8 import/bind: PASS; GPU access: FAIL 0/3.** Android allocates the requested 64x64 RGBA8 AHB with all recommended usage bits. PanVK queries allocationSize 16384 / memoryTypeBits `0x3`, creates the external VkImage, imports the AHB, and binds it. Five colors fail full-image Vulkan-staging and Android CPU-mapping readback. Mesa logs unknown Huawei gralloc handle layout and assumes linear; Kbase reports event `0x4002` and `0x42`.
+- **AHB BLOB / GPU_DATA_BUFFER import/bind: PASS; GPU access: FAIL 0/9.** Valid 64 KiB, 256 KiB and 1 MiB BLOB objects import and bind as VkBuffers in all three cycles, using separate AHB allocations for GPU-write and GPU-read directions. CPU pattern preflight passes 9/9, but GPU FillBuffer and GPU buffer-copy results fail 9/9 in both directions. All BLOB cases report importable/compatible external buffer properties, correct allocation sizes, and compatible memory type bits. Mesa logs `unsupported native buffer format 0x21`.
+- **Kbase event interpretation:** `0x42` is `BASE_JD_EVENT_JOB_READ_FAULT`; `0x4002` is `BASE_JD_EVENT_JOB_CANCELLED`. The latter may be a follow-on cancellation. These event codes identify a GPU job read fault/cancellation, but do not by themselves identify the faulty address or root cause.
+- **Android Surface CPU-copy bridge: PASS 300/300.** 300 GPU-rendered offscreen frames are copied to the ANativeWindow BufferQueue; average 16.974 ms per posted buffer. This is not `VK_KHR_swapchain` or native Vulkan WSI.
+
+**Diagnosis:** failure is no longer isolated to the Huawei RGBA8 gralloc/modifier path. A valid AHB BLOB VkBuffer reproduces the GPU-side read fault while CPU read/write, PanVK compute, ordinary images, and offscreen graphics remain functional. The root cause is not yet proven; the current evidence points at the PanVK/Kbase imported DMA-BUF GPU mapping/access path rather than merely an RGBA tiling interpretation.
+
+## Next diagnostic driver build — synchronous Kbase job-header reporting
+
+The source already has `panvk_kbase_report_faults()`, which reads back each job header's status, job type/index/dependencies and fault pointer. The Mate 9 JM path uses the synchronous `panvk_queue_submit_batch()` branch; that branch previously logged only “the kbase submission did not complete” and did not call the detailed reporter. The async submit callback did call it, but the failed handset workload is on the synchronous path.
+
+A small local patch is therefore applied to the pinned PanVK source commit `f43437501d8cd8c0733327adaf87d818d86ce64b` during the API 28 build:
+1. On synchronous Kbase submission failure, pass the affected command buffer to the existing job-header reporter.
+2. Include the JC pointer and six raw header words alongside decoded status/type/index/dependency fields and the 64-bit fault address.
+3. Keep the upstream source commit pinned; archive the complete local source diff and its SHA-256 in the driver build artifact/manifest.
+
+This is instrumentation only, not a driver fix. The next handset run should use the newly built ICD with the existing round4 diagnostic APK. The report must capture the per-job status and nonzero/zero fault address before choosing whether to change DMA-BUF import, VA mapping, synchronization, or memory-type selection.
+
+---
+
+
 ## Diagnostic round 3 — raw DMA-BUF buffer path isolation
 
 Handset evidence from `Mate 9 Vulkan - Diagnóstico 2` (2026-12-30 11:22–11:23 -03:00):
