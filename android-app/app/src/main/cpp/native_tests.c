@@ -872,6 +872,8 @@ run_raw_dmabuf_buffer_probe(
     const char *extensions[] = {
         VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
         VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+        VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
+        VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
         VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
         VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME
     };
@@ -984,6 +986,11 @@ run_raw_dmabuf_buffer_probe(
         outcome = 0;
         goto done;
     }
+
+    /* Query the DMA-BUF FD itself before querying buffer usage compatibility.
+     * This separates FD acceptance from Vulkan buffer import requirements. */
+    reportf("RAW DMA-BUF FD property query: PASS; memoryTypeBits=0x%x.\\n",
+            fd_props.memoryTypeBits);
 
     VkPhysicalDeviceExternalBufferInfo external_info = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
