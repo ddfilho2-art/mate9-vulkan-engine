@@ -2,7 +2,7 @@ diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/j
 index 0000000..0000000 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
-@@ -77,9 +77,13 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
+@@ -77,16 +77,23 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
  panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *const *cmdbufs,
                            unsigned nr_cmdbufs)
  {
