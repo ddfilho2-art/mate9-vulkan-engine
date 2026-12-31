@@ -333,6 +333,231 @@ path.write_text(source, encoding="utf-8")
 print("Patched Kbase executable BO handling: SAME_VA cookies are mapped and released by munmap.")
 PY
 
+# Mate 9 / Kbase UAPI 11.10: diagnose and temporarily force an external DMA-BUF
+# mapping only when MEM_QUERY says the imported region has zero committed pages.
+# The query uses the mmap return value (the SAME_VA GPU address), never the cookie.
+python3 - "$PANVK_DIR/src/panfrost/lib/kmod/kbase_kmod.c" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+
+anchor = "#define KBASE_IOCTL_MEM_FREE      _IOW(KBASE_IOCTL_TYPE, 7, struct kbase_ioctl_mem_free)"
+insert = """#define KBASE_IOCTL_MEM_FREE      _IOW(KBASE_IOCTL_TYPE, 7, struct kbase_ioctl_mem_free)
+
+union kbase_ioctl_mem_query {
+   struct {
+      uint64_t gpu_addr;
+      uint64_t query;
+   } in;
+   struct {
+      uint64_t value;
+   } out;
+};
+#define KBASE_IOCTL_MEM_QUERY _IOWR(KBASE_IOCTL_TYPE, 6, union kbase_ioctl_mem_query)
+#define KBASE_MEM_QUERY_COMMIT_SIZE 1ull
+
+struct kbase_ioctl_sticky_resource {
+   uint64_t count;
+   uint64_t address;
+};
+#define KBASE_IOCTL_STICKY_RESOURCE_MAP \\\\
+   _IOW(KBASE_IOCTL_TYPE, 29, struct kbase_ioctl_sticky_resource)
+#define KBASE_IOCTL_STICKY_RESOURCE_UNMAP \\\\
+   _IOW(KBASE_IOCTL_TYPE, 30, struct kbase_ioctl_sticky_resource)"""
+if source.count(anchor) != 1:
+    raise SystemExit("Could not locate KBASE_IOCTL_MEM_FREE definition.")
+source = source.replace(anchor, insert, 1)
+
+old_bo = """   bool placeable;
+   int dmabuf_fd;
+};"""
+new_bo = """   bool placeable;
+   bool sticky_mapped;
+   int dmabuf_fd;
+};"""
+if source.count(old_bo) != 1:
+    raise SystemExit("Could not locate kbase_kmod_bo fields.")
+source = source.replace(old_bo, new_bo, 1)
+
+old_decl = """static void *kbase_import_dmabuf(struct pan_kmod_dev *dev, int fd, uint64_t size, bool own,
+                                 uint64_t *pages);"""
+new_decl = """static void *kbase_import_dmabuf(struct pan_kmod_dev *dev, int fd, uint64_t size, bool own,
+                                 uint64_t *pages, bool *sticky_mapped);"""
+if source.count(old_decl) != 1:
+    raise SystemExit("Could not locate kbase_import_dmabuf forward declaration.")
+source = source.replace(old_decl, new_decl, 1)
+
+old_alloc = """      const int fd = kbase_dmabuf_alloc(pages * 4096);
+      uint64_t imported_pages = 0;
+      void *anchor =
+         fd >= 0 ? kbase_import_dmabuf(dev, fd, pages * 4096, true, &imported_pages) : NULL;
+      if (anchor) {
+         bo->exec = false;
+         bo->anchor = anchor;
+         bo->gpu_va = (uint64_t)(uintptr_t)anchor;
+         bo->placeable = true;
+         bo->dmabuf_fd = fd;"""
+new_alloc = """      const int fd = kbase_dmabuf_alloc(pages * 4096);
+      uint64_t imported_pages = 0;
+      bool sticky_mapped = false;
+      void *anchor = fd >= 0 ? kbase_import_dmabuf(dev, fd, pages * 4096, true,
+                                                    &imported_pages, &sticky_mapped) : NULL;
+      if (anchor) {
+         bo->exec = false;
+         bo->anchor = anchor;
+         bo->gpu_va = (uint64_t)(uintptr_t)anchor;
+         bo->placeable = true;
+         bo->sticky_mapped = sticky_mapped;
+         bo->dmabuf_fd = fd;"""
+if source.count(old_alloc) != 1:
+    raise SystemExit("Could not locate placeable BO import call.")
+source = source.replace(old_alloc, new_alloc, 1)
+
+old_free = """static void
+kbase_kmod_bo_free(struct pan_kmod_bo *bo)
+{
+   struct kbase_kmod_bo *kbase_bo = container_of(bo, struct kbase_kmod_bo, base);
+
+   if (kbase_bo->exec) {"""
+new_free = """static void
+kbase_kmod_bo_free(struct pan_kmod_bo *bo)
+{
+   struct kbase_kmod_bo *kbase_bo = container_of(bo, struct kbase_kmod_bo, base);
+
+   /* STICKY_RESOURCE_MAP holds the imported region mapped until this explicit
+    * unmap. Do it before dropping the SAME_VA anchor, which is the allocation's
+    * lifetime boundary on this Kbase backend. */
+   if (kbase_bo->sticky_mapped) {
+      uint64_t address = kbase_bo->gpu_va;
+      struct kbase_ioctl_sticky_resource req = {
+         .count = 1,
+         .address = (uint64_t)(uintptr_t)&address,
+      };
+      if (pan_kmod_ioctl(bo->dev->fd, KBASE_IOCTL_STICKY_RESOURCE_UNMAP, &req)) {
+         const int err = errno;
+         mesa_loge("kbase: STICKY_RESOURCE_UNMAP gpu_va=0x%" PRIx64
+                   " failed (err=%d)", address, err);
+      } else {
+         mesa_logi("kbase: STICKY_RESOURCE_UNMAP gpu_va=0x%" PRIx64 " PASS", address);
+      }
+      kbase_bo->sticky_mapped = false;
+   }
+
+   if (kbase_bo->exec) {"""
+if source.count(old_free) != 1:
+    raise SystemExit("Could not locate kbase_kmod_bo_free.")
+source = source.replace(old_free, new_free, 1)
+
+old_sig = """static void *
+kbase_import_dmabuf(struct pan_kmod_dev *dev, int fd, uint64_t size, bool own,
+                    uint64_t *pages_out)"""
+new_sig = """static void *
+kbase_import_dmabuf(struct pan_kmod_dev *dev, int fd, uint64_t size, bool own,
+                    uint64_t *pages_out, bool *sticky_mapped_out)"""
+if source.count(old_sig) != 1:
+    raise SystemExit("Could not locate kbase_import_dmabuf definition.")
+source = source.replace(old_sig, new_sig, 1)
+
+old_tail = """   *pages_out = pages;
+   return anchor;
+}"""
+new_tail = """   bool sticky_mapped = false;
+
+   if (!own) {
+      /* Query with the GPU VA returned by mmap. The MEM_IMPORT gpu_va field is
+       * only the mmap cookie on SAME_VA imports and is not a valid query address. */
+      union kbase_ioctl_mem_query query = {
+         .in = {
+            .gpu_addr = (uint64_t)(uintptr_t)anchor,
+            .query = KBASE_MEM_QUERY_COMMIT_SIZE,
+         },
+      };
+      if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &query)) {
+         const int err = errno;
+         mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE gpu_va=0x%" PRIx64
+                   " failed (err=%d)", (uint64_t)(uintptr_t)anchor, err);
+      } else {
+         mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after mmap gpu_va=0x%" PRIx64
+                   " committed_pages=%" PRIu64 " import_pages=%" PRIu64,
+                   (uint64_t)(uintptr_t)anchor, query.out.value, pages);
+
+         if (query.out.value == 0) {
+            uint64_t address = (uint64_t)(uintptr_t)anchor;
+            struct kbase_ioctl_sticky_resource map = {
+               .count = 1,
+               .address = (uint64_t)(uintptr_t)&address,
+            };
+            if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_STICKY_RESOURCE_MAP, &map)) {
+               const int err = errno;
+               mesa_loge("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64
+                         " failed (err=%d)", address, err);
+            } else {
+               sticky_mapped = true;
+               mesa_logi("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64 " PASS", address);
+
+               union kbase_ioctl_mem_query after = {
+                  .in = {
+                     .gpu_addr = address,
+                     .query = KBASE_MEM_QUERY_COMMIT_SIZE,
+                  },
+               };
+               if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &after)) {
+                  const int err = errno;
+                  mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
+                            " gpu_va=0x%" PRIx64 " failed (err=%d)", address, err);
+               } else {
+                  mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
+                            " gpu_va=0x%" PRIx64 " committed_pages=%" PRIu64
+                            " import_pages=%" PRIu64,
+                            address, after.out.value, pages);
+               }
+            }
+         } else {
+            mesa_logi("kbase: DMA-BUF already reports committed pages; STICKY_RESOURCE_MAP"
+                      " not applied (gpu_va=0x%" PRIx64 ")", (uint64_t)(uintptr_t)anchor);
+         }
+      }
+   }
+
+   if (sticky_mapped_out)
+      *sticky_mapped_out = sticky_mapped;
+   *pages_out = pages;
+   return anchor;
+}"""
+if source.count(old_tail) != 1:
+    raise SystemExit("Could not locate kbase_import_dmabuf return block.")
+source = source.replace(old_tail, new_tail, 1)
+
+old_import_call = """   uint64_t pages = 0;
+   void *anchor = kbase_import_dmabuf(dev, fd, size, false, &pages);
+   if (!anchor) {"""
+new_import_call = """   uint64_t pages = 0;
+   bool sticky_mapped = false;
+   void *anchor = kbase_import_dmabuf(dev, fd, size, false, &pages, &sticky_mapped);
+   if (!anchor) {"""
+if source.count(old_import_call) != 1:
+    raise SystemExit("Could not locate external BO import call.")
+source = source.replace(old_import_call, new_import_call, 1)
+
+old_set = """   bo->exec = false;
+   bo->anchor = anchor;
+   bo->gpu_va = (uint64_t)(uintptr_t)anchor;
+   pan_kmod_bo_init(&bo->base, dev, NULL, pages * 4096, PAN_KMOD_BO_FLAG_IMPORTED,"""
+new_set = """   bo->exec = false;
+   bo->anchor = anchor;
+   bo->gpu_va = (uint64_t)(uintptr_t)anchor;
+   bo->sticky_mapped = sticky_mapped;
+   pan_kmod_bo_init(&bo->base, dev, NULL, pages * 4096, PAN_KMOD_BO_FLAG_IMPORTED,"""
+if source.count(old_set) != 1:
+    raise SystemExit("Could not locate imported BO initialization.")
+source = source.replace(old_set, new_set, 1)
+
+path.write_text(source, encoding="utf-8")
+print("Patched Kbase imported DMA-BUFs: MEM_QUERY after mmap, conditional sticky map/re-query, and unmap before release.")
+PY
+
 export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
