@@ -989,6 +989,16 @@ run_raw_dmabuf_buffer_probe(
 
     /* Query the DMA-BUF FD itself before querying buffer usage compatibility.
      * This separates FD acceptance from Vulkan buffer import requirements. */
+    VkMemoryFdPropertiesKHR fd_props = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR
+    };
+    vr = get_fd_properties(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                           source_fd, &fd_props);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: vkGetMemoryFdPropertiesKHR(DMA_BUF): %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
     reportf("RAW DMA-BUF FD property query: PASS; memoryTypeBits=0x%x.\\n",
             fd_props.memoryTypeBits);
 
@@ -1035,16 +1045,6 @@ run_raw_dmabuf_buffer_probe(
 
     VkMemoryRequirements req = {0};
     get_buffer_requirements(device, imported_buffer, &req);
-    VkMemoryFdPropertiesKHR fd_props = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR
-    };
-    vr = get_fd_properties(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-                           source_fd, &fd_props);
-    if (vr != VK_SUCCESS) {
-        reportf("FAIL: vkGetMemoryFdPropertiesKHR(DMA_BUF): %s (%d).\n",
-                vk_result_name(vr), vr);
-        goto done;
-    }
     uint32_t compatible_bits = req.memoryTypeBits & fd_props.memoryTypeBits;
     reportf("RAW DMA-BUF memory: fdMemoryTypeBits=0x%x bufferReqBits=0x%x compatible=0x%x reqSize=%llu fdSize=%lld.\n",
             fd_props.memoryTypeBits, req.memoryTypeBits, compatible_bits,
