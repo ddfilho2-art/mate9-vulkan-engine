@@ -362,10 +362,8 @@ struct kbase_ioctl_sticky_resource {
    uint64_t count;
    uint64_t address;
 };
-#define KBASE_IOCTL_STICKY_RESOURCE_MAP \\\\
-   _IOW(KBASE_IOCTL_TYPE, 29, struct kbase_ioctl_sticky_resource)
-#define KBASE_IOCTL_STICKY_RESOURCE_UNMAP \\\\
-   _IOW(KBASE_IOCTL_TYPE, 30, struct kbase_ioctl_sticky_resource)"""
+#define KBASE_IOCTL_STICKY_RESOURCE_MAP _IOW(KBASE_IOCTL_TYPE, 29, struct kbase_ioctl_sticky_resource)
+#define KBASE_IOCTL_STICKY_RESOURCE_UNMAP _IOW(KBASE_IOCTL_TYPE, 30, struct kbase_ioctl_sticky_resource)"""
 if source.count(anchor) != 1:
     raise SystemExit("Could not locate KBASE_IOCTL_MEM_FREE definition.")
 source = source.replace(anchor, insert, 1)
@@ -461,6 +459,9 @@ if source.count(old_sig) != 1:
 source = source.replace(old_sig, new_sig, 1)
 
 old_tail = """   *pages_out = pages;
+   mesa_logi("kbase: R3 dma-buf import mapped fd=%d anchor=%p gpu_va=0x%" PRIx64
+             " pages=%" PRIu64 " mapped_bytes=%" PRIu64 " requested_bytes=%" PRIu64,
+             fd, anchor, (uint64_t)(uintptr_t)anchor, pages, pages * 4096, size);
    return anchor;
 }"""
 new_tail = """   bool sticky_mapped = false;
@@ -524,6 +525,9 @@ new_tail = """   bool sticky_mapped = false;
    if (sticky_mapped_out)
       *sticky_mapped_out = sticky_mapped;
    *pages_out = pages;
+   mesa_logi("kbase: R3 dma-buf import mapped fd=%d anchor=%p gpu_va=0x%" PRIx64
+             " pages=%" PRIu64 " mapped_bytes=%" PRIu64 " requested_bytes=%" PRIu64,
+             fd, anchor, (uint64_t)(uintptr_t)anchor, pages, pages * 4096, size);
    return anchor;
 }"""
 if source.count(old_tail) != 1:
@@ -553,6 +557,22 @@ new_set = """   bo->exec = false;
 if source.count(old_set) != 1:
     raise SystemExit("Could not locate imported BO initialization.")
 source = source.replace(old_set, new_set, 1)
+
+# Ensure ordinary MEM_ALLOC BOs start with no sticky-map lifetime attached.
+old_init = """   struct kbase_kmod_bo *bo = pan_kmod_dev_alloc(dev, sizeof(*bo));
+   if (!bo)
+      return NULL;
+
+   const uint64_t pages = DIV_ROUND_UP(size, 4096);"""
+new_init = """   struct kbase_kmod_bo *bo = pan_kmod_dev_alloc(dev, sizeof(*bo));
+   if (!bo)
+      return NULL;
+   bo->sticky_mapped = false;
+
+   const uint64_t pages = DIV_ROUND_UP(size, 4096);"""
+if source.count(old_init) != 1:
+    raise SystemExit("Could not locate kbase_kmod_bo_alloc initialization.")
+source = source.replace(old_init, new_init, 1)
 
 path.write_text(source, encoding="utf-8")
 print("Patched Kbase imported DMA-BUFs: MEM_QUERY after mmap, conditional sticky map/re-query, and unmap before release.")
