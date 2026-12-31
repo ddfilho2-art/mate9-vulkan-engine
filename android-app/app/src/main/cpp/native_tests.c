@@ -999,7 +999,7 @@ run_raw_dmabuf_buffer_probe(
                 vk_result_name(vr), vr);
         goto done;
     }
-    reportf("RAW DMA-BUF FD property query: PASS; memoryTypeBits=0x%x.\\n",
+    reportf("RAW DMA-BUF FD property query: PASS; memoryTypeBits=0x%x.\n",
             fd_props.memoryTypeBits);
 
     VkPhysicalDeviceExternalBufferInfo external_info = {
