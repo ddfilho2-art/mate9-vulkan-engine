@@ -30,8 +30,8 @@ android {
     buildTypes {
         debug {
             // Keep round2/round3 probes installed; this build has a distinct package id.
-            applicationIdSuffix ".surfaceprobe.round4"
-            versionNameSuffix "-surfaceprobe-round4"
+            applicationIdSuffix ".surfaceprobe.r4rawdmabuf"
+            versionNameSuffix "-r4-raw-dmabuf"
             debuggable true
         }
     }
