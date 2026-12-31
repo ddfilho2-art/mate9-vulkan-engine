@@ -466,7 +466,7 @@ old_tail = """   *pages_out = pages;
 }"""
 new_tail = """   bool sticky_mapped = false;
 
-   if (!own) {
+   {
       /* Query with the GPU VA returned by mmap. The MEM_IMPORT gpu_va field is
        * only the mmap cookie on SAME_VA imports and is not a valid query address. */
       union kbase_ioctl_mem_query query = {
@@ -478,13 +478,13 @@ new_tail = """   bool sticky_mapped = false;
       bool should_try_sticky = true;
       if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &query)) {
          const int err = errno;
-         mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE gpu_va=0x%" PRIx64
+         mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE own=%u gpu_va=0x%" PRIx64
                    " failed (err=%d); trying STICKY_RESOURCE_MAP anyway",
-                   (uint64_t)(uintptr_t)anchor, err);
+                   own, (uint64_t)(uintptr_t)anchor, err);
       } else {
-         mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after mmap gpu_va=0x%" PRIx64
+         mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after mmap own=%u gpu_va=0x%" PRIx64
                    " committed_pages=%" PRIu64 " import_pages=%" PRIu64,
-                   (uint64_t)(uintptr_t)anchor, query.out.value, pages);
+                   own, (uint64_t)(uintptr_t)anchor, query.out.value, pages);
          should_try_sticky = query.out.value == 0;
          if (!should_try_sticky)
             mesa_logi("kbase: DMA-BUF already reports committed pages; "
