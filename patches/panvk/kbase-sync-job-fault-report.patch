@@ -2,7 +2,18 @@ diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/j
 index 0000000..0000000 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
-@@ -84,9 +84,12 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
+@@ -77,9 +77,13 @@ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *con
+ panvk_kbase_report_faults(struct panvk_device *dev, struct panvk_cmd_buffer *const *cmdbufs,
+                           unsigned nr_cmdbufs)
+ {
++   /* Fault reporting reads GPU-written job headers. Invalidate every command
++    * buffer descriptor pool here, including the normal asynchronous submit path. */
++   for (uint32_t j = 0; j < nr_cmdbufs; ++j)
++      panvk_pool_invalidate_maps(&cmdbufs[j]->desc_pool);
+    pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
+    unsigned b = 0;
+    for (uint32_t j = 0; j < nr_cmdbufs; ++j) {
+       list_for_each_entry(struct panvk_batch, batch, &cmdbufs[j]->batches, node) {
           unsigned k = 0;
           util_dynarray_foreach(&batch->jobs, void *, job) {
              const uint32_t *w = *job;
