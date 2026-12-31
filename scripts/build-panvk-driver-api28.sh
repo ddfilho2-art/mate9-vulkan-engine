@@ -475,49 +475,53 @@ new_tail = """   bool sticky_mapped = false;
             .query = KBASE_MEM_QUERY_COMMIT_SIZE,
          },
       };
+      bool should_try_sticky = true;
       if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &query)) {
          const int err = errno;
          mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE gpu_va=0x%" PRIx64
-                   " failed (err=%d)", (uint64_t)(uintptr_t)anchor, err);
+                   " failed (err=%d); trying STICKY_RESOURCE_MAP anyway",
+                   (uint64_t)(uintptr_t)anchor, err);
       } else {
          mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after mmap gpu_va=0x%" PRIx64
                    " committed_pages=%" PRIu64 " import_pages=%" PRIu64,
                    (uint64_t)(uintptr_t)anchor, query.out.value, pages);
+         should_try_sticky = query.out.value == 0;
+         if (!should_try_sticky)
+            mesa_logi("kbase: DMA-BUF already reports committed pages; "
+                      "STICKY_RESOURCE_MAP not applied (gpu_va=0x%" PRIx64 ")",
+                      (uint64_t)(uintptr_t)anchor);
+      }
 
-         if (query.out.value == 0) {
-            uint64_t address = (uint64_t)(uintptr_t)anchor;
-            struct kbase_ioctl_sticky_resource map = {
-               .count = 1,
-               .address = (uint64_t)(uintptr_t)&address,
-            };
-            if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_STICKY_RESOURCE_MAP, &map)) {
-               const int err = errno;
-               mesa_loge("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64
-                         " failed (err=%d)", address, err);
-            } else {
-               sticky_mapped = true;
-               mesa_logi("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64 " PASS", address);
-
-               union kbase_ioctl_mem_query after = {
-                  .in = {
-                     .gpu_addr = address,
-                     .query = KBASE_MEM_QUERY_COMMIT_SIZE,
-                  },
-               };
-               if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &after)) {
-                  const int err = errno;
-                  mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
-                            " gpu_va=0x%" PRIx64 " failed (err=%d)", address, err);
-               } else {
-                  mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
-                            " gpu_va=0x%" PRIx64 " committed_pages=%" PRIu64
-                            " import_pages=%" PRIu64,
-                            address, after.out.value, pages);
-               }
-            }
+      if (should_try_sticky) {
+         uint64_t address = (uint64_t)(uintptr_t)anchor;
+         struct kbase_ioctl_sticky_resource map = {
+            .count = 1,
+            .address = (uint64_t)(uintptr_t)&address,
+         };
+         if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_STICKY_RESOURCE_MAP, &map)) {
+            const int err = errno;
+            mesa_loge("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64
+                      " failed (err=%d)", address, err);
          } else {
-            mesa_logi("kbase: DMA-BUF already reports committed pages; STICKY_RESOURCE_MAP"
-                      " not applied (gpu_va=0x%" PRIx64 ")", (uint64_t)(uintptr_t)anchor);
+            sticky_mapped = true;
+            mesa_logi("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64 " PASS", address);
+
+            union kbase_ioctl_mem_query after = {
+               .in = {
+                  .gpu_addr = address,
+                  .query = KBASE_MEM_QUERY_COMMIT_SIZE,
+               },
+            };
+            if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &after)) {
+               const int err = errno;
+               mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
+                         " gpu_va=0x%" PRIx64 " failed (err=%d)", address, err);
+            } else {
+               mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
+                         " gpu_va=0x%" PRIx64 " committed_pages=%" PRIu64
+                         " import_pages=%" PRIu64,
+                         address, after.out.value, pages);
+            }
          }
       }
    }
