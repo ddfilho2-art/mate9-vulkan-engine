@@ -974,6 +974,7 @@ run_raw_dmabuf_buffer_probe(
     VkMemoryPropertyFlags staging_flags = 0;
     int gpu_write_pass = 0;
     int gpu_read_pass = 0;
+    int ordinary_control_pass = 0;
 
     if (!destroy_device || !get_queue || !get_fd_properties || !create_buffer
             || !destroy_buffer || !get_buffer_requirements || !allocate_memory
@@ -1193,6 +1194,107 @@ run_raw_dmabuf_buffer_probe(
     vr = create_fence(device, &fence_info, NULL, &fence);
     if (vr != VK_SUCCESS) {
         reportf("FAIL: raw DMA-BUF fence: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+
+    /*
+     * Same-device control: before touching the imported allocation, prove that
+     * this second VkDevice can submit an ordinary GPU write to its own
+     * HOST_VISIBLE staging buffer and read the result back. This isolates
+     * generic job-chain/queue failures from external-memory import failures.
+     */
+    reportf("RAW DMA-BUF SAME-DEVICE ORDINARY BUFFER CONTROL: starting (no external memory, no FOREIGN ownership transfer).\n");
+    memset(staging_map, 0xcd, byte_size);
+    if (!(staging_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange control_flush = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = staging_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+        };
+        vr = flush_memory(device, 1, &control_flush);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: ordinary-control staging flush: %s (%d).\n", vk_result_name(vr), vr);
+            goto done;
+        }
+    }
+    vr = begin_cmd(cmd, &(VkCommandBufferBeginInfo){
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    });
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: ordinary-control begin: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    const uint32_t ordinary_pattern = 0x2468ace0u;
+    fill(cmd, staging_buffer, 0, VK_WHOLE_SIZE, ordinary_pattern);
+    VkBufferMemoryBarrier ordinary_to_host = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = staging_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, NULL, 1, &ordinary_to_host, 0, NULL);
+    vr = end_cmd(cmd);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: ordinary-control command end: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    VkSubmitInfo ordinary_submit = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd
+    };
+    vr = submit(queue, 1, &ordinary_submit, fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: ordinary-control queue submit: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    submitted = 1;
+    vr = wait_fence(device, 1, &fence, VK_TRUE, 10000000000ULL);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: ordinary-control fence wait: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    if (!(staging_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange control_invalidate = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = staging_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+        };
+        vr = invalidate_memory(device, 1, &control_invalidate);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: ordinary-control staging invalidate: %s (%d).\n", vk_result_name(vr), vr);
+            goto done;
+        }
+    }
+    const uint32_t *ordinary_data = (const uint32_t *)staging_map;
+    size_t ordinary_bad = 0;
+    for (size_t i = 0; i < (size_t)byte_size / 4u; i++) {
+        if (ordinary_data[i] != ordinary_pattern)
+            ordinary_bad++;
+    }
+    ordinary_control_pass = (ordinary_bad == 0);
+    reportf("RAW DMA-BUF SAME-DEVICE ORDINARY BUFFER CONTROL: %s; badWords=%llu/%u.\n",
+            ordinary_control_pass ? "PASS" : "FAIL",
+            (unsigned long long)ordinary_bad, byte_size / 4u);
+
+    vr = reset_cmd(cmd, 0);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: reset command buffer after ordinary control: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+    vr = reset_fence(device, 1, &fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: reset fence after ordinary control: %s (%d).\n",
+                vk_result_name(vr), vr);
         goto done;
     }
 
@@ -1581,6 +1683,11 @@ run_ahb_blob_buffer_case(
     (void)run_raw_dmabuf_buffer_probe(create_device_fn, get_device_proc_addr,
             get_external_buffer_properties, get_memory_properties,
             physical, queue_family, icd_library, ahb, byte_size, case_index);
+    if (mesa_log_path && mesa_log_path[0]) {
+        reportf("\nMESA LOG SNAPSHOT: immediately after RAW DMA-BUF FD control %u (%u bytes).\n",
+                case_index, byte_size);
+        append_mesa_log_tail(mesa_log_path);
+    }
 
     const char *enabled_extensions[]={
         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
