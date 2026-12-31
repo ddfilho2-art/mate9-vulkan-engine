@@ -788,6 +788,738 @@ report_rgba8_drm_modifiers(PFN_vkGetPhysicalDeviceFormatProperties2 get_format_p
     free(items);
 }
 
+
+/*
+ * R4 differential control: import the very same Android BLOB allocation through
+ * VK_EXT_external_memory_dma_buf / VK_KHR_external_memory_fd, bypassing the
+ * VK_ANDROID_external_memory_android_hardware_buffer import path.
+ *
+ * A separate VkDevice is used so a failed raw-FD submission cannot poison the
+ * AHB-extension test device. The source FD is duplicated because Vulkan takes
+ * ownership of the duplicate only after a successful vkAllocateMemory call.
+ */
+static int
+run_raw_dmabuf_buffer_probe(
+        PFN_vkCreateDevice create_device_fn,
+        PFN_vkGetDeviceProcAddr get_device_proc_addr,
+        PFN_vkGetPhysicalDeviceExternalBufferProperties get_external_buffer_properties,
+        PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
+        VkPhysicalDevice physical, uint32_t queue_family, void *icd_library,
+        AHardwareBuffer *ahb, uint32_t byte_size, uint32_t case_index)
+{
+    reportf("\n--- RAW DMA-BUF FD CONTROL %u: %u bytes ---\n", case_index, byte_size);
+    reportf("Path: VK_EXT_external_memory_dma_buf + VK_KHR_external_memory_fd; no AHB Vulkan import chain.\n");
+
+    const struct mate9_native_handle_view *handle =
+            mate9_get_ahb_native_handle(icd_library, ahb);
+    if (!handle || handle->numFds <= 0 || handle->numFds > 16) {
+        reportf("BLOCKED: AHardwareBuffer native handle/FD list is unavailable.\n");
+        reportf("RAW DMA-BUF FD CONTROL RESULT: BLOCKED\n");
+        return 0;
+    }
+
+    int source_fd = -1;
+    off_t source_size = -1;
+    for (int i = 0; i < handle->numFds; i++) {
+        int candidate = handle->data[i];
+        if (candidate < 0)
+            continue;
+        char path[64], target[256];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", candidate);
+        ssize_t n = readlink(path, target, sizeof(target) - 1);
+        if (n < 0)
+            continue;
+        target[n] = '\0';
+        if (!strstr(target, "dmabuf"))
+            continue;
+
+        off_t old_offset = lseek(candidate, 0, SEEK_CUR);
+        errno = 0;
+        off_t measured = lseek(candidate, 0, SEEK_END);
+        int seek_errno = errno;
+        if (old_offset >= 0)
+            (void)lseek(candidate, old_offset, SEEK_SET);
+        reportf("RAW DMA-BUF candidate: fd_index=%d fd=%d link=%s lseek_size=%lld errno=%d.\n",
+                i, candidate, target, (long long)measured, seek_errno);
+        if (measured >= 0 && measured > source_size) {
+            source_fd = candidate;
+            source_size = measured;
+        } else if (source_fd < 0) {
+            source_fd = candidate;
+        }
+    }
+
+    if (source_fd < 0) {
+        reportf("BLOCKED: no native-handle FD was identified as an anon_inode:dmabuf.\n");
+        reportf("RAW DMA-BUF FD CONTROL RESULT: BLOCKED\n");
+        return 0;
+    }
+    struct stat source_stat;
+    if (fstat(source_fd, &source_stat) == 0) {
+        reportf("RAW DMA-BUF source: dev=%llu ino=%llu mode=0%o st_size=%lld requested=%u.\n",
+                (unsigned long long)source_stat.st_dev,
+                (unsigned long long)source_stat.st_ino,
+                (unsigned)source_stat.st_mode,
+                (long long)source_stat.st_size, byte_size);
+    }
+    if (source_size >= 0 && (uint64_t)source_size < byte_size) {
+        reportf("BLOCKED: DMA-BUF reported size %lld is smaller than requested %u bytes.\n",
+                (long long)source_size, byte_size);
+        reportf("RAW DMA-BUF FD CONTROL RESULT: BLOCKED\n");
+        return 0;
+    }
+
+    const char *extensions[] = {
+        VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+        VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME
+    };
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo qci = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = queue_family,
+        .queueCount = 1,
+        .pQueuePriorities = &priority
+    };
+    VkDeviceCreateInfo dci = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1,
+        .pQueueCreateInfos = &qci,
+        .enabledExtensionCount = (uint32_t)(sizeof(extensions) / sizeof(extensions[0])),
+        .ppEnabledExtensionNames = extensions
+    };
+    VkDevice device = VK_NULL_HANDLE;
+    VkResult vr = create_device_fn(physical, &dci, NULL, &device);
+    if (vr != VK_SUCCESS || device == VK_NULL_HANDLE) {
+        reportf("BLOCKED: raw DMA-BUF VkDevice creation: %s (%d).\n",
+                vk_result_name(vr), vr);
+        reportf("RAW DMA-BUF FD CONTROL RESULT: BLOCKED\n");
+        return 0;
+    }
+
+    PFN_vkDestroyDevice destroy_device =
+            (PFN_vkDestroyDevice)get_device_proc_addr(device, "vkDestroyDevice");
+    PFN_vkGetDeviceQueue get_queue =
+            (PFN_vkGetDeviceQueue)get_device_proc_addr(device, "vkGetDeviceQueue");
+    PFN_vkGetMemoryFdPropertiesKHR get_fd_properties =
+            (PFN_vkGetMemoryFdPropertiesKHR)get_device_proc_addr(device, "vkGetMemoryFdPropertiesKHR");
+    PFN_vkCreateBuffer create_buffer =
+            (PFN_vkCreateBuffer)get_device_proc_addr(device, "vkCreateBuffer");
+    PFN_vkDestroyBuffer destroy_buffer =
+            (PFN_vkDestroyBuffer)get_device_proc_addr(device, "vkDestroyBuffer");
+    PFN_vkGetBufferMemoryRequirements get_buffer_requirements =
+            (PFN_vkGetBufferMemoryRequirements)get_device_proc_addr(device, "vkGetBufferMemoryRequirements");
+    PFN_vkAllocateMemory allocate_memory =
+            (PFN_vkAllocateMemory)get_device_proc_addr(device, "vkAllocateMemory");
+    PFN_vkFreeMemory free_memory =
+            (PFN_vkFreeMemory)get_device_proc_addr(device, "vkFreeMemory");
+    PFN_vkBindBufferMemory bind_buffer_memory =
+            (PFN_vkBindBufferMemory)get_device_proc_addr(device, "vkBindBufferMemory");
+    PFN_vkGetQueueFamilyProperties get_queue_properties =
+            NULL;
+    PFN_vkCreateCommandPool create_pool =
+            (PFN_vkCreateCommandPool)get_device_proc_addr(device, "vkCreateCommandPool");
+    PFN_vkDestroyCommandPool destroy_pool =
+            (PFN_vkDestroyCommandPool)get_device_proc_addr(device, "vkDestroyCommandPool");
+    PFN_vkAllocateCommandBuffers allocate_cmds =
+            (PFN_vkAllocateCommandBuffers)get_device_proc_addr(device, "vkAllocateCommandBuffers");
+    PFN_vkResetCommandBuffer reset_cmd =
+            (PFN_vkResetCommandBuffer)get_device_proc_addr(device, "vkResetCommandBuffer");
+    PFN_vkBeginCommandBuffer begin_cmd =
+            (PFN_vkBeginCommandBuffer)get_device_proc_addr(device, "vkBeginCommandBuffer");
+    PFN_vkEndCommandBuffer end_cmd =
+            (PFN_vkEndCommandBuffer)get_device_proc_addr(device, "vkEndCommandBuffer");
+    PFN_vkCmdPipelineBarrier barrier =
+            (PFN_vkCmdPipelineBarrier)get_device_proc_addr(device, "vkCmdPipelineBarrier");
+    PFN_vkCmdFillBuffer fill =
+            (PFN_vkCmdFillBuffer)get_device_proc_addr(device, "vkCmdFillBuffer");
+    PFN_vkCmdCopyBuffer copy_buffer =
+            (PFN_vkCmdCopyBuffer)get_device_proc_addr(device, "vkCmdCopyBuffer");
+    PFN_vkQueueSubmit submit =
+            (PFN_vkQueueSubmit)get_device_proc_addr(device, "vkQueueSubmit");
+    PFN_vkCreateFence create_fence =
+            (PFN_vkCreateFence)get_device_proc_addr(device, "vkCreateFence");
+    PFN_vkWaitForFences wait_fence =
+            (PFN_vkWaitForFences)get_device_proc_addr(device, "vkWaitForFences");
+    PFN_vkResetFences reset_fence =
+            (PFN_vkResetFences)get_device_proc_addr(device, "vkResetFences");
+    PFN_vkDestroyFence destroy_fence =
+            (PFN_vkDestroyFence)get_device_proc_addr(device, "vkDestroyFence");
+    PFN_vkDeviceWaitIdle wait_idle =
+            (PFN_vkDeviceWaitIdle)get_device_proc_addr(device, "vkDeviceWaitIdle");
+    PFN_vkGetPhysicalDeviceMemoryProperties get_mem_props = get_memory_properties;
+    PFN_vkMapMemory map_memory =
+            (PFN_vkMapMemory)get_device_proc_addr(device, "vkMapMemory");
+    PFN_vkUnmapMemory unmap_memory =
+            (PFN_vkUnmapMemory)get_device_proc_addr(device, "vkUnmapMemory");
+    PFN_vkFlushMappedMemoryRanges flush_memory =
+            (PFN_vkFlushMappedMemoryRanges)get_device_proc_addr(device, "vkFlushMappedMemoryRanges");
+    PFN_vkInvalidateMappedMemoryRanges invalidate_memory =
+            (PFN_vkInvalidateMappedMemoryRanges)get_device_proc_addr(device, "vkInvalidateMappedMemoryRanges");
+
+    int outcome = -1;
+    int imported_fd = -1;
+    int staging_mapped = 0;
+    int submitted = 0;
+    void *staging_map = NULL;
+    VkBuffer imported_buffer = VK_NULL_HANDLE;
+    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory imported_memory = VK_NULL_HANDLE;
+    VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    VkMemoryPropertyFlags staging_flags = 0;
+    int gpu_write_pass = 0;
+    int gpu_read_pass = 0;
+
+    if (!destroy_device || !get_queue || !get_fd_properties || !create_buffer
+            || !destroy_buffer || !get_buffer_requirements || !allocate_memory
+            || !free_memory || !bind_buffer_memory || !create_pool || !destroy_pool
+            || !allocate_cmds || !reset_cmd || !begin_cmd || !end_cmd || !barrier
+            || !fill || !copy_buffer || !submit || !create_fence || !wait_fence
+            || !reset_fence || !destroy_fence || !wait_idle || !get_mem_props
+            || !map_memory || !unmap_memory || !flush_memory || !invalidate_memory) {
+        reportf("BLOCKED: one or more raw DMA-BUF Vulkan entrypoints are unavailable.\n");
+        outcome = 0;
+        goto done;
+    }
+
+    VkPhysicalDeviceExternalBufferInfo external_info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .flags = 0
+    };
+    VkExternalBufferProperties external_props = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES
+    };
+    get_external_buffer_properties(physical, &external_info, &external_props);
+    VkExternalMemoryProperties extmem = external_props.externalMemoryProperties;
+    reportf("RAW DMA-BUF external VkBuffer properties: features=0x%x compatibleHandleTypes=0x%x.\n",
+            extmem.externalMemoryFeatures, extmem.compatibleHandleTypes);
+    if (!(extmem.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)
+            || !(extmem.compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)) {
+        reportf("BLOCKED: PanVK does not advertise importable DMA_BUF memory for this VkBuffer usage.\n");
+        outcome = 0;
+        goto done;
+    }
+
+    VkExternalMemoryBufferCreateInfo external_create = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+    };
+    VkBufferCreateInfo buffer_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext = &external_create,
+        .size = byte_size,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE
+    };
+    vr = create_buffer(device, &buffer_info, NULL, &imported_buffer);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF vkCreateBuffer: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+
+    VkMemoryRequirements req = {0};
+    get_buffer_requirements(device, imported_buffer, &req);
+    VkMemoryFdPropertiesKHR fd_props = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR
+    };
+    vr = get_fd_properties(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                           source_fd, &fd_props);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: vkGetMemoryFdPropertiesKHR(DMA_BUF): %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+    uint32_t compatible_bits = req.memoryTypeBits & fd_props.memoryTypeBits;
+    reportf("RAW DMA-BUF memory: fdMemoryTypeBits=0x%x bufferReqBits=0x%x compatible=0x%x reqSize=%llu fdSize=%lld.\n",
+            fd_props.memoryTypeBits, req.memoryTypeBits, compatible_bits,
+            (unsigned long long)req.size, (long long)source_size);
+    if (!compatible_bits || (source_size >= 0 && req.size > (VkDeviceSize)source_size)) {
+        reportf("BLOCKED: no compatible memory type or VkBuffer requirement exceeds the DMA-BUF size.\n");
+        outcome = 0;
+        goto done;
+    }
+    uint32_t memory_type = UINT32_MAX;
+    for (uint32_t i = 0; i < 32; i++) {
+        if (compatible_bits & (1u << i)) {
+            memory_type = i;
+            break;
+        }
+    }
+    if (memory_type == UINT32_MAX) {
+        reportf("BLOCKED: no VkMemoryType is compatible with the raw DMA-BUF FD.\n");
+        outcome = 0;
+        goto done;
+    }
+
+    imported_fd = dup(source_fd);
+    if (imported_fd < 0) {
+        reportf("FAIL: dup(DMA-BUF fd=%d) failed: errno=%d (%s).\n",
+                source_fd, errno, strerror(errno));
+        goto done;
+    }
+    VkMemoryDedicatedAllocateInfo dedicated_info = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+        .buffer = imported_buffer
+    };
+    VkImportMemoryFdInfoKHR import_info = {
+        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+        .pNext = (extmem.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT)
+                ? &dedicated_info : NULL,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        .fd = imported_fd
+    };
+    VkMemoryAllocateInfo import_alloc = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = &import_info,
+        .allocationSize = req.size,
+        .memoryTypeIndex = memory_type
+    };
+    vr = allocate_memory(device, &import_alloc, NULL, &imported_memory);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: vkAllocateMemory(import raw DMA-BUF): %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+    imported_fd = -1; /* Ownership transferred to Vulkan on successful import. */
+    reportf("PASS: Vulkan imported the AHB's DMA-BUF FD directly, without the AHB import chain.\n");
+    vr = bind_buffer_memory(device, imported_buffer, imported_memory, 0);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: vkBindBufferMemory(raw DMA-BUF): %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    reportf("PASS: raw DMA-BUF VkBuffer memory bound at offset 0.\n");
+
+    VkBufferCreateInfo staging_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = byte_size,
+        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE
+    };
+    vr = create_buffer(device, &staging_info, NULL, &staging_buffer);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF staging VkBuffer: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    VkMemoryRequirements staging_req = {0};
+    get_buffer_requirements(device, staging_buffer, &staging_req);
+    VkPhysicalDeviceMemoryProperties mem_props = {0};
+    get_mem_props(physical, &mem_props);
+    uint32_t staging_type = UINT32_MAX;
+    for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
+        VkMemoryPropertyFlags flags = mem_props.memoryTypes[i].propertyFlags;
+        if (!(staging_req.memoryTypeBits & (1u << i))
+                || !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+            continue;
+        if (staging_type == UINT32_MAX
+                || ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+                    && !(staging_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))) {
+            staging_type = i;
+            staging_flags = flags;
+        }
+    }
+    if (staging_type == UINT32_MAX) {
+        reportf("BLOCKED: no HOST_VISIBLE memory type for raw DMA-BUF readback.\n");
+        outcome = 0;
+        goto done;
+    }
+    VkMemoryAllocateInfo staging_alloc = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = staging_req.size,
+        .memoryTypeIndex = staging_type
+    };
+    vr = allocate_memory(device, &staging_alloc, NULL, &staging_memory);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF staging memory allocation: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto done;
+    }
+    vr = bind_buffer_memory(device, staging_buffer, staging_memory, 0);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF staging memory bind: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    vr = map_memory(device, staging_memory, 0, VK_WHOLE_SIZE, 0, &staging_map);
+    if (vr != VK_SUCCESS || !staging_map) {
+        reportf("FAIL: raw DMA-BUF staging memory map: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    staging_mapped = 1;
+    reportf("RAW DMA-BUF staging: size=%u memoryType=%u flags=0x%x.\n",
+            byte_size, staging_type, staging_flags);
+
+    get_queue(device, queue_family, 0, &queue);
+    if (queue == VK_NULL_HANDLE) {
+        reportf("FAIL: raw DMA-BUF graphics queue is NULL.\n");
+        goto done;
+    }
+    VkCommandPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex = queue_family
+    };
+    vr = create_pool(device, &pool_info, NULL, &pool);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF command pool: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    VkCommandBufferAllocateInfo cmd_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1
+    };
+    vr = allocate_cmds(device, &cmd_info, &cmd);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF command buffer: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    vr = create_fence(device, &fence_info, NULL, &fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF fence: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+
+    /* Direction A: independent GPU write to the raw-FD import, then GPU copy to staging. */
+    void *cpu = NULL;
+    int ar = AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,
+                                  -1, NULL, &cpu);
+    if (ar != 0 || !cpu) {
+        reportf("FAIL: raw DMA-BUF CPU prefill lock returned %d.\n", ar);
+        goto done;
+    }
+    memset(cpu, 0x5a, byte_size);
+    ar = AHardwareBuffer_unlock(ahb, NULL);
+    if (ar != 0) {
+        reportf("FAIL: raw DMA-BUF CPU prefill unlock returned %d.\n", ar);
+        goto done;
+    }
+
+    memset(staging_map, 0xcd, byte_size);
+    if (!(staging_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange flush_range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = staging_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+        };
+        vr = flush_memory(device, 1, &flush_range);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: raw DMA-BUF staging sentinel flush: %s (%d).\n",
+                    vk_result_name(vr), vr);
+            goto done;
+        }
+    }
+    vr = begin_cmd(cmd, &(VkCommandBufferBeginInfo){
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    });
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-write begin: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    VkBufferMemoryBarrier acquire_write = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = 0,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .dstQueueFamilyIndex = queue_family,
+        .buffer = imported_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, NULL, 1, &acquire_write, 0, NULL);
+    const uint32_t write_pattern = 0x13579bdfu;
+    fill(cmd, imported_buffer, 0, VK_WHOLE_SIZE, write_pattern);
+    VkBufferMemoryBarrier fill_to_copy = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = imported_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, NULL, 1, &fill_to_copy, 0, NULL);
+    VkBufferCopy copy_region = {.srcOffset = 0, .dstOffset = 0, .size = byte_size};
+    copy_buffer(cmd, imported_buffer, staging_buffer, 1, &copy_region);
+    VkBufferMemoryBarrier staging_host = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = staging_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, NULL, 1, &staging_host, 0, NULL);
+    VkBufferMemoryBarrier release_write = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .dstAccessMask = 0,
+        .srcQueueFamilyIndex = queue_family,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .buffer = imported_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            0, 0, NULL, 1, &release_write, 0, NULL);
+    vr = end_cmd(cmd);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-write end: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    VkSubmitInfo submit_info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd
+    };
+    vr = submit(queue, 1, &submit_info, fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-write submit: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    submitted = 1;
+    vr = wait_fence(device, 1, &fence, VK_TRUE, 10000000000ULL);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-write fence: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    if (!(staging_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange invalidate_range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = staging_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+        };
+        vr = invalidate_memory(device, 1, &invalidate_range);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: raw DMA-BUF GPU-write staging invalidate: %s (%d).\n",
+                    vk_result_name(vr), vr);
+            goto done;
+        }
+    }
+    const uint32_t *write_data = (const uint32_t *)staging_map;
+    size_t write_bad = 0, write_first = SIZE_MAX;
+    for (size_t i = 0; i < (size_t)byte_size / 4u; i++) {
+        if (write_data[i] != write_pattern) {
+            if (write_first == SIZE_MAX)
+                write_first = i;
+            write_bad++;
+        }
+    }
+    gpu_write_pass = (write_bad == 0);
+    reportf("RAW DMA-BUF GPU FILL -> VULKAN STAGING: %s; badWords=%llu/%u.\n",
+            gpu_write_pass ? "PASS" : "FAIL",
+            (unsigned long long)write_bad, byte_size / 4u);
+    if (write_bad && write_first != SIZE_MAX)
+        reportf("RAW DMA-BUF GPU-write first mismatch: word=%llu observed=%08x expected=%08x.\n",
+                (unsigned long long)write_first, write_data[write_first], write_pattern);
+
+    /* Direction B: CPU writes and verifies the AHB, then GPU reads the raw-FD import. */
+    ar = AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,
+                              -1, NULL, &cpu);
+    if (ar != 0 || !cpu) {
+        reportf("FAIL: raw DMA-BUF CPU pattern lock returned %d.\n", ar);
+        goto done;
+    }
+    uint8_t *input = (uint8_t *)cpu;
+    for (uint32_t i = 0; i < byte_size; i++)
+        input[i] = (uint8_t)((i * 37u + (i >> 8) + 0x29u) & 0xffu);
+    ar = AHardwareBuffer_unlock(ahb, NULL);
+    if (ar != 0) {
+        reportf("FAIL: raw DMA-BUF CPU pattern unlock returned %d.\n", ar);
+        goto done;
+    }
+    ar = AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,
+                              -1, NULL, &cpu);
+    if (ar != 0 || !cpu) {
+        reportf("FAIL: raw DMA-BUF CPU preflight-read lock returned %d.\n", ar);
+        goto done;
+    }
+    const uint8_t *cpu_bytes = (const uint8_t *)cpu;
+    size_t cpu_bad = 0;
+    for (uint32_t i = 0; i < byte_size; i++) {
+        uint8_t expected = (uint8_t)((i * 37u + (i >> 8) + 0x29u) & 0xffu);
+        if (cpu_bytes[i] != expected)
+            cpu_bad++;
+    }
+    ar = AHardwareBuffer_unlock(ahb, NULL);
+    if (ar != 0) {
+        reportf("FAIL: raw DMA-BUF CPU preflight-read unlock returned %d.\n", ar);
+        goto done;
+    }
+    reportf("RAW DMA-BUF CPU WRITE -> CPU READ PREFLIGHT: %s; badBytes=%llu/%u.\n",
+            cpu_bad ? "FAIL" : "PASS", (unsigned long long)cpu_bad, byte_size);
+    if (cpu_bad)
+        goto done;
+
+    memset(staging_map, 0xcd, byte_size);
+    if (!(staging_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange flush_range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = staging_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+        };
+        vr = flush_memory(device, 1, &flush_range);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: raw DMA-BUF GPU-read staging sentinel flush: %s (%d).\n",
+                    vk_result_name(vr), vr);
+            goto done;
+        }
+    }
+    vr = reset_cmd(cmd, 0);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF command-buffer reset: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    vr = reset_fence(device, 1, &fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF fence reset: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    vr = begin_cmd(cmd, &(VkCommandBufferBeginInfo){
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    });
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-read begin: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    VkBufferMemoryBarrier acquire_read = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = 0,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .dstQueueFamilyIndex = queue_family,
+        .buffer = imported_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, NULL, 1, &acquire_read, 0, NULL);
+    copy_buffer(cmd, imported_buffer, staging_buffer, 1, &copy_region);
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, NULL, 1, &staging_host, 0, NULL);
+    VkBufferMemoryBarrier release_read = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .dstAccessMask = 0,
+        .srcQueueFamilyIndex = queue_family,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT,
+        .buffer = imported_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE
+    };
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            0, 0, NULL, 1, &release_read, 0, NULL);
+    vr = end_cmd(cmd);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-read end: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    submit_info.pCommandBuffers = &cmd;
+    vr = submit(queue, 1, &submit_info, fence);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-read submit: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    submitted = 1;
+    vr = wait_fence(device, 1, &fence, VK_TRUE, 10000000000ULL);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: raw DMA-BUF GPU-read fence: %s (%d).\n", vk_result_name(vr), vr);
+        goto done;
+    }
+    if (!(staging_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+        VkMappedMemoryRange invalidate_range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = staging_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+        };
+        vr = invalidate_memory(device, 1, &invalidate_range);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: raw DMA-BUF GPU-read staging invalidate: %s (%d).\n",
+                    vk_result_name(vr), vr);
+            goto done;
+        }
+    }
+    const uint8_t *read_data = (const uint8_t *)staging_map;
+    size_t read_bad = 0, read_first = SIZE_MAX;
+    uint8_t read_first_value = 0;
+    for (uint32_t i = 0; i < byte_size; i++) {
+        uint8_t expected = (uint8_t)((i * 37u + (i >> 8) + 0x29u) & 0xffu);
+        if (read_data[i] != expected) {
+            if (read_first == SIZE_MAX) {
+                read_first = i;
+                read_first_value = read_data[i];
+            }
+            read_bad++;
+        }
+    }
+    gpu_read_pass = (read_bad == 0);
+    reportf("RAW DMA-BUF CPU WRITE -> GPU COPY -> VULKAN STAGING: %s; badBytes=%llu/%u.\n",
+            gpu_read_pass ? "PASS" : "FAIL", (unsigned long long)read_bad, byte_size);
+    if (read_bad && read_first != SIZE_MAX)
+        reportf("RAW DMA-BUF GPU-read first mismatch: offset=%llu observed=%02x expected=%02x.\n",
+                (unsigned long long)read_first, read_first_value,
+                (unsigned)((read_first * 37u + (read_first >> 8) + 0x29u) & 0xffu));
+
+done:
+    if (submitted && wait_idle)
+        (void)wait_idle(device);
+    if (staging_mapped && staging_memory != VK_NULL_HANDLE)
+        unmap_memory(device, staging_memory);
+    if (fence != VK_NULL_HANDLE && destroy_fence)
+        destroy_fence(device, fence, NULL);
+    if (pool != VK_NULL_HANDLE && destroy_pool)
+        destroy_pool(device, pool, NULL);
+    if (staging_buffer != VK_NULL_HANDLE && destroy_buffer)
+        destroy_buffer(device, staging_buffer, NULL);
+    if (imported_buffer != VK_NULL_HANDLE && destroy_buffer)
+        destroy_buffer(device, imported_buffer, NULL);
+    if (staging_memory != VK_NULL_HANDLE && free_memory)
+        free_memory(device, staging_memory, NULL);
+    if (imported_memory != VK_NULL_HANDLE && free_memory)
+        free_memory(device, imported_memory, NULL);
+    if (imported_fd >= 0)
+        close(imported_fd);
+    if (device != VK_NULL_HANDLE && destroy_device)
+        destroy_device(device, NULL);
+
+    int passed = gpu_write_pass && gpu_read_pass;
+    if (passed) {
+        reportf("RAW DMA-BUF FD CONTROL RESULT: PASS (GPU write and GPU read independently verified).\n");
+        return 1;
+    }
+    if (outcome == 0) {
+        reportf("RAW DMA-BUF FD CONTROL RESULT: BLOCKED.\n");
+        return 0;
+    }
+    reportf("RAW DMA-BUF FD CONTROL RESULT: FAIL (GPU write=%s, GPU read=%s).\n",
+            gpu_write_pass ? "PASS" : "FAIL", gpu_read_pass ? "PASS" : "FAIL");
+    return -1;
+}
+
+
 /* Valid Android/Vulkan external-buffer test. Unlike the old raw-FD probe,
  * this allocates AHARDWAREBUFFER_FORMAT_BLOB with GPU_DATA_BUFFER and imports it
  * through VK_ANDROID_external_memory_android_hardware_buffer. No dedicated
@@ -841,6 +1573,9 @@ run_ahb_blob_buffer_case(
         return 0;
     }
     report_ahb_native_handle_layout(icd_library,ahb);
+    (void)run_raw_dmabuf_buffer_probe(create_device_fn, get_device_proc_addr,
+            get_external_buffer_properties, get_memory_properties,
+            physical, queue_family, icd_library, ahb, byte_size, case_index);
 
     const char *enabled_extensions[]={
         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
