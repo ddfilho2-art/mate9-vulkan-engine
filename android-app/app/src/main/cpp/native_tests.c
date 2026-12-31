@@ -916,8 +916,6 @@ run_raw_dmabuf_buffer_probe(
             (PFN_vkFreeMemory)get_device_proc_addr(device, "vkFreeMemory");
     PFN_vkBindBufferMemory bind_buffer_memory =
             (PFN_vkBindBufferMemory)get_device_proc_addr(device, "vkBindBufferMemory");
-    PFN_vkGetQueueFamilyProperties get_queue_properties =
-            NULL;
     PFN_vkCreateCommandPool create_pool =
             (PFN_vkCreateCommandPool)get_device_proc_addr(device, "vkCreateCommandPool");
     PFN_vkDestroyCommandPool destroy_pool =
