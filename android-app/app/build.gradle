@@ -29,9 +29,9 @@ android {
 
     buildTypes {
         debug {
-            // Keep earlier probes installed; R13 uses a distinct package id.
-            applicationIdSuffix ".surfaceprobe.r13readback"
-            versionNameSuffix "-r13-gpu-readback"
+            // Keep earlier probes installed; R14 uses a distinct package id; earlier diagnostic builds remain installed.
+            applicationIdSuffix ".surfaceprobe.r14blend"
+            versionNameSuffix "-r14-alpha-blending"
             debuggable true
         }
     }
