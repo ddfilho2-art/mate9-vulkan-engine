@@ -7,6 +7,39 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${GENERATED_DIR}")
 
+
+set(R12_VERT_SPV "${GENERATED_DIR}/r12_texture.vert.spv")
+set(R12_VERT_HEADER "${GENERATED_DIR}/r12_texture_vert_spv.h")
+set(R12_FRAG_SPV "${GENERATED_DIR}/r12_texture.frag.spv")
+set(R12_FRAG_HEADER "${GENERATED_DIR}/r12_texture_frag_spv.h")
+
+add_custom_command(
+    OUTPUT "${R12_VERT_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V "${CMAKE_CURRENT_SOURCE_DIR}/shaders/r12_texture.vert" -o "${R12_VERT_SPV}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/r12_texture.vert"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT "${R12_VERT_HEADER}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+            --input "${R12_VERT_SPV}" --output "${R12_VERT_HEADER}" --symbol mate9_r12_texture_vert_spv
+    DEPENDS "${R12_VERT_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT "${R12_FRAG_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V "${CMAKE_CURRENT_SOURCE_DIR}/shaders/r12_texture.frag" -o "${R12_FRAG_SPV}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/r12_texture.frag"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT "${R12_FRAG_HEADER}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+            --input "${R12_FRAG_SPV}" --output "${R12_FRAG_HEADER}" --symbol mate9_r12_texture_frag_spv
+    DEPENDS "${R12_FRAG_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+    VERBATIM
+)
+
 set(COMPUTE_SPV "${GENERATED_DIR}/compute_test.spv")
 set(COMPUTE_HEADER "${GENERATED_DIR}/compute_test_spv.h")
 set(OFFSCREEN_VERT_SPV "${GENERATED_DIR}/offscreen_vert.spv")
@@ -60,7 +93,8 @@ add_custom_command(
 )
 
 add_custom_target(mate9_shader_assets DEPENDS
-    "${COMPUTE_HEADER}" "${OFFSCREEN_VERT_HEADER}" "${OFFSCREEN_FRAG_HEADER}")
+    "${COMPUTE_HEADER}" "${OFFSCREEN_VERT_HEADER}" "${OFFSCREEN_FRAG_HEADER}"
+    "${R12_VERT_HEADER}" "${R12_FRAG_HEADER}")
 
 add_library(mate9vk SHARED native_tests.c)
 add_dependencies(mate9vk mate9_shader_assets)
