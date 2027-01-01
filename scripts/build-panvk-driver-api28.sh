@@ -582,6 +582,182 @@ path.write_text(source, encoding="utf-8")
 print("Patched Kbase imported DMA-BUFs: MEM_QUERY after mmap, conditional sticky map/re-query, and unmap before release.")
 PY
 
+# R6 follow-up: expose the actual allocator path before relying on own=true tests.
+# This is diagnostic only: no heap IDs, flags, or allocation policies are changed.
+python3 - "$PANVK_DIR/src/panfrost/lib/kmod/kbase_kmod.c" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+
+state_anchor = """static struct {
+   pthread_once_t once;
+   enum kbase_dmabuf_source source;
+   int fd;
+   uint32_t ion_mask;
+} kbase_dmabuf = {.once = PTHREAD_ONCE_INIT, .fd = -1};
+"""
+state_new = state_anchor + """
+static const char *
+kbase_dmabuf_source_name(enum kbase_dmabuf_source source)
+{
+   switch (source) {
+   case KBASE_DMABUF_HEAP: return "dma_heap";
+   case KBASE_DMABUF_ION: return "ion_query";
+   case KBASE_DMABUF_ION_LEGACY: return "ion_legacy";
+   default: return "none";
+   }
+}
+"""
+if source.count(state_anchor) != 1:
+    raise SystemExit("Could not locate unique Kbase DMA-BUF allocator state.")
+source = source.replace(state_anchor, state_new, 1)
+
+old_try = """static bool
+kbase_dmabuf_try(enum kbase_dmabuf_source source, int fd, uint32_t ion_mask)
+{
+   const int buf = kbase_dmabuf_alloc_from(source, fd, ion_mask, 4096);
+   if (buf < 0)
+      return false;
+   close(buf);
+   kbase_dmabuf.source = source;
+   kbase_dmabuf.fd = fd;
+   kbase_dmabuf.ion_mask = ion_mask;
+   return true;
+}
+"""
+new_try = """static bool
+kbase_dmabuf_try(enum kbase_dmabuf_source source, int fd, uint32_t ion_mask)
+{
+   const int buf = kbase_dmabuf_alloc_from(source, fd, ion_mask, 4096);
+   const int alloc_errno = buf < 0 ? errno : 0;
+   mesa_logi("kbase: Mate9 allocator probe source=%s allocator_fd=%d ion_mask=0x%x "
+             "probe_size=4096 result_fd=%d errno=%d",
+             kbase_dmabuf_source_name(source), fd, ion_mask, buf, alloc_errno);
+   if (buf < 0)
+      return false;
+   close(buf);
+   kbase_dmabuf.source = source;
+   kbase_dmabuf.fd = fd;
+   kbase_dmabuf.ion_mask = ion_mask;
+   mesa_logi("kbase: Mate9 allocator selected source=%s allocator_fd=%d ion_mask=0x%x",
+             kbase_dmabuf_source_name(source), fd, ion_mask);
+   return true;
+}
+"""
+if source.count(old_try) != 1:
+    raise SystemExit("Could not locate unique kbase_dmabuf_try.")
+source = source.replace(old_try, new_try, 1)
+
+init_start = source.find("static void\\nkbase_dmabuf_init(void)".replace("\\\\n", "\\n"))
+init_end = source.find("\\nstatic bool\\nkbase_dmabuf_available(void)".replace("\\\\n", "\\n"), init_start)
+if init_start < 0 or init_end < 0:
+    raise SystemExit("Could not locate kbase_dmabuf_init function.")
+init = source[init_start:init_end]
+
+old = '   int fd = open("/dev/dma_heap/system-uncached", O_RDONLY | O_CLOEXEC);'
+new = old + """
+   mesa_logi("kbase: Mate9 allocator open /dev/dma_heap/system-uncached fd=%d errno=%d",
+             fd, fd < 0 ? errno : 0);"""
+if init.count(old) != 1: raise SystemExit("Missing uncached dma_heap open.")
+init = init.replace(old, new, 1)
+
+old = '   fd = open("/dev/ion", O_RDONLY | O_CLOEXEC);'
+new = old + """
+   mesa_logi("kbase: Mate9 allocator open /dev/ion fd=%d errno=%d",
+             fd, fd < 0 ? errno : 0);"""
+if init.count(old) != 1: raise SystemExit("Missing ION open.")
+init = init.replace(old, new, 1)
+
+old = """      if (!ioctl(fd, KBASE_ION_IOC_HEAP_QUERY, &q)) {
+         for (unsigned i = 0; i < MIN2(q.cnt, ARRAY_SIZE(heaps)); i++) {
+            if (heaps[i].type == KBASE_ION_HEAP_TYPE_SYSTEM && heaps[i].heap_id < 32 &&
+"""
+new = """      const int query_ret = ioctl(fd, KBASE_ION_IOC_HEAP_QUERY, &q);
+      mesa_logi("kbase: Mate9 ION_HEAP_QUERY ret=%d errno=%d reported_count=%u buffer_capacity=%u",
+                query_ret, query_ret ? errno : 0, q.cnt, (unsigned)ARRAY_SIZE(heaps));
+      if (!query_ret) {
+         for (unsigned i = 0; i < MIN2(q.cnt, ARRAY_SIZE(heaps)); i++) {
+            mesa_logi("kbase: Mate9 ION heap[%u] name=%s type=%u heap_id=%u",
+                      i, heaps[i].name, heaps[i].type, heaps[i].heap_id);
+            if (heaps[i].type == KBASE_ION_HEAP_TYPE_SYSTEM && heaps[i].heap_id < 32 &&
+"""
+if init.count(old) != 1: raise SystemExit("Could not instrument ION_HEAP_QUERY loop.")
+init = init.replace(old, new, 1)
+
+old = '   fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);'
+new = old + """
+   mesa_logi("kbase: Mate9 allocator open /dev/dma_heap/system fd=%d errno=%d",
+             fd, fd < 0 ? errno : 0);"""
+if init.count(old) != 1: raise SystemExit("Missing cached dma_heap open.")
+init = init.replace(old, new, 1)
+
+ending = """      close(fd);
+   }
+}"""
+if init.count(ending) != 1:
+    raise SystemExit("Could not locate the final allocator fallback block.")
+init = init.replace(ending, """      close(fd);
+   }
+   mesa_loge("kbase: Mate9 allocator found no usable dma-buf heap; KBASE_PLACEABLE will remain disabled");
+}""", 1)
+source = source[:init_start] + init + source[init_end:]
+
+old = """   if (kbase_dmabuf_available())
+      props->supported_bo_flags |= PAN_KMOD_BO_FLAG_KBASE_PLACEABLE;"""
+new = """   const bool mate9_placeable_available = kbase_dmabuf_available();
+   if (mate9_placeable_available)
+      props->supported_bo_flags |= PAN_KMOD_BO_FLAG_KBASE_PLACEABLE;
+   mesa_logi("kbase: Mate9 KBASE_PLACEABLE available=%u supported_bo_flags=0x%x",
+             mate9_placeable_available, props->supported_bo_flags);"""
+if source.count(old) != 1:
+    raise SystemExit("Could not locate KBASE_PLACEABLE device-property assignment.")
+source = source.replace(old, new, 1)
+
+old = """   if ((flags & PAN_KMOD_BO_FLAG_KBASE_PLACEABLE) && !exec && !grow) {
+      const int fd = kbase_dmabuf_alloc(pages * 4096);
+      uint64_t imported_pages = 0;
+      bool sticky_mapped = false;
+      void *anchor = fd >= 0 ? kbase_import_dmabuf(dev, fd, pages * 4096, true,
+                                                    &imported_pages, &sticky_mapped) : NULL;
+      if (anchor) {"""
+new = """   if ((flags & PAN_KMOD_BO_FLAG_KBASE_PLACEABLE) && !exec && !grow) {
+      mesa_logi("kbase: Mate9 placeable BO allocation requested size=%" PRIu64 " pages=%" PRIu64,
+                size, pages);
+      const int fd = kbase_dmabuf_alloc(pages * 4096);
+      const int alloc_errno = fd < 0 ? errno : 0;
+      mesa_logi("kbase: Mate9 own=1 dma-buf allocator result fd=%d errno=%d bytes=%" PRIu64,
+                fd, alloc_errno, pages * 4096);
+      uint64_t imported_pages = 0;
+      bool sticky_mapped = false;
+      void *anchor = fd >= 0 ? kbase_import_dmabuf(dev, fd, pages * 4096, true,
+                                                    &imported_pages, &sticky_mapped) : NULL;
+      const int import_errno = anchor ? 0 : errno;
+      mesa_logi("kbase: Mate9 own=1 MEM_IMPORT result=%s anchor=%p pages=%" PRIu64
+                " sticky_mapped=%u errno=%d",
+                anchor ? "PASS" : "FAIL", anchor, imported_pages, sticky_mapped, import_errno);
+      if (anchor) {"""
+if source.count(old) != 1:
+    raise SystemExit("Could not locate own=true placeable BO allocation branch.")
+source = source.replace(old, new, 1)
+
+old = """      if (fd >= 0)
+         close(fd);
+      /* An ordinary BO then: it works for everything but a placed mapping. */"""
+new = """      if (fd >= 0)
+         close(fd);
+      mesa_logw("kbase: Mate9 placeable BO path unavailable; falling back to ordinary MEM_ALLOC "
+                "(own=1 DMA-BUF and sticky mapping were not used)");
+      /* An ordinary BO then: it works for everything but a placed mapping. */"""
+if source.count(old) != 1:
+    raise SystemExit("Could not locate placeable BO fallback.")
+source = source.replace(old, new, 1)
+
+path.write_text(source, encoding="utf-8")
+print("Added Mate9 Kbase DMA-BUF allocator/own=1 diagnostics; allocation behavior is unchanged.")
+PY
+
 export PATH="/usr/lib/llvm-20/bin:$PATH"
 export BUILD_DIR="build-android-api28"
 
