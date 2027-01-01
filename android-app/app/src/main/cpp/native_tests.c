@@ -5955,9 +5955,6 @@ r8_wsi_cleanup:
         ANativeWindow_release(window);
     if (library != NULL)
         dlclose(library);
-    if (mesa_log_path[0]) {
-        /* no persistent process-level Mesa environment changes */
-    }
     (*env)->ReleaseStringUTFChars(env, driver_path, path);
     if (result_code == 0)
         reportf("R8 classification: BLOCKED is not a test failure; it means the direct ICD does not expose the requested WSI path.\n");
