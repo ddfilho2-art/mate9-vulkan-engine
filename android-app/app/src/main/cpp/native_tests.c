@@ -12420,10 +12420,10 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiBlendReadback(
         {"quadrant-green", 13, 2, {0, 128, 0, 128}},
         {"quadrant-blue", 2, 13, {0, 0, 128, 128}},
         {"quadrant-yellow", 13, 13, {128, 128, 0, 128}},
-        {"marker-black-a", 6, 6, {0, 0, 0, 0}},
+        {"marker-black-a", 6, 6, {0, 0, 0, 128}},
         {"marker-white-a", 7, 6, {128, 128, 128, 128}},
         {"marker-white-b", 6, 7, {128, 128, 128, 128}},
-        {"marker-black-b", 7, 7, {0, 0, 0, 0}}
+        {"marker-black-b", 7, 7, {0, 0, 0, 128}}
     };
     uint32_t pixel_pass = 0, pixel_fail = 0;
     const uint8_t *readback_ptr = (const uint8_t *)readback_mapped;
