@@ -5946,7 +5946,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
         reportf("BLOCKED: swapchain device probe requires a created VkSurfaceKHR, a present-capable graphics queue and VK_KHR_swapchain.\n");
     }
 
-    reportf("WSI surface query summary: capabilities=%s formats=%s presentModes=%s presentQueue=%s.\\n",
+    reportf("WSI surface query summary: capabilities=%s formats=%s presentModes=%s presentQueue=%s.\n",
             surface_capabilities_ok ? "PASS" : "FAIL",
             surface_formats_ok ? "PASS" : "FAIL",
             surface_present_modes_ok ? "PASS" : "FAIL",
