@@ -5909,7 +5909,12 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
             reportf("FAIL: vkCreateDevice with VK_KHR_swapchain returned %s (%d).\n",
                     vk_result_name(vr), vr);
         } else {
-            reportf("PASS: logical device created with VK_KHR_swapchain enabled.\n");
+            destroy_device = (PFN_vkDestroyDevice)get_device_proc_addr(device, "vkDestroyDevice");
+            if (destroy_device == NULL) {
+                reportf("FAIL: WSI device was created but vkDestroyDevice could not be resolved.\n");
+            } else {
+                reportf("PASS: logical device created with VK_KHR_swapchain enabled.\n");
+            }
             PFN_vkCreateSwapchainKHR create_swapchain =
                 (PFN_vkCreateSwapchainKHR)get_device_proc_addr(device, "vkCreateSwapchainKHR");
             PFN_vkDestroySwapchainKHR destroy_swapchain =
@@ -5920,10 +5925,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
                 (PFN_vkAcquireNextImageKHR)get_device_proc_addr(device, "vkAcquireNextImageKHR");
             PFN_vkQueuePresentKHR queue_present =
                 (PFN_vkQueuePresentKHR)get_device_proc_addr(device, "vkQueuePresentKHR");
-            swapchain_entrypoints = create_swapchain && destroy_swapchain
+            swapchain_entrypoints = destroy_device && create_swapchain && destroy_swapchain
                 && get_swapchain_images && acquire_next_image && queue_present;
-            reportf("%s: VK_KHR_swapchain function set: create=%s destroy=%s images=%s acquire=%s present=%s.\n",
+            reportf("%s: VK_KHR_swapchain function set: deviceDestroy=%s create=%s destroy=%s images=%s acquire=%s present=%s.\n",
                     swapchain_entrypoints ? "PASS" : "FAIL",
+                    destroy_device ? "yes" : "no",
                     create_swapchain ? "yes" : "no",
                     destroy_swapchain ? "yes" : "no",
                     get_swapchain_images ? "yes" : "no",
