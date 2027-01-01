@@ -3464,6 +3464,15 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     AHardwareBuffer *ahb = NULL;
     int ahb_dma_buf_fd = -1;
     int device_created = 0;
+    int physical_ready = 0;
+    uint32_t physical_count = 0;
+    VkPhysicalDevice physicals[8] = {VK_NULL_HANDLE};
+    uint32_t queue_family = UINT32_MAX;
+    int ahb_extension_found = 0;
+    int drm_modifier_extension_found = 0;
+    int dma_buf_extension_found = 0;
+    int external_memory_fd_extension_found = 0;
+    int foreign_queue_extension_found = 0;
     VkResult vk_result = create_instance(&instance_info, NULL, &instance);
     if (vk_result != VK_SUCCESS) {
         reportf("FAIL: vkCreateInstance: %s (%d).\n", vk_result_name(vk_result), vk_result);
@@ -3490,19 +3499,18 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
             (PFN_vkGetPhysicalDeviceMemoryProperties)icd_gipa(
                     instance, "vkGetPhysicalDeviceMemoryProperties");
     if (!enumerate_physical_devices || !get_queue_families || !enumerate_device_extensions
-            || !create_device || !destroy_instance || !get_device_proc_addr) {
+            || !create_device || !destroy_instance || !get_device_proc_addr
+            || !get_memory_properties) {
         reportf("FAIL: required Vulkan instance entrypoint missing.\n");
         goto ahb_probe_cleanup;
     }
 
-    uint32_t physical_count = 0;
     vk_result = enumerate_physical_devices(instance, &physical_count, NULL);
     if (vk_result != VK_SUCCESS || physical_count == 0) {
         reportf("FAIL: physical-device enumeration: %s, count=%u.\n",
                 vk_result_name(vk_result), physical_count);
         goto ahb_probe_cleanup;
     }
-    VkPhysicalDevice physicals[8];
     if (physical_count > 8) physical_count = 8;
     vk_result = enumerate_physical_devices(instance, &physical_count, physicals);
     if (vk_result != VK_SUCCESS || physical_count == 0) {
@@ -3535,11 +3543,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
     vk_result = enumerate_device_extensions(physicals[0], NULL, &extension_count, extensions);
-    int ahb_extension_found = 0;
-    int drm_modifier_extension_found = 0;
-    int dma_buf_extension_found = 0;
-    int external_memory_fd_extension_found = 0;
-    int foreign_queue_extension_found = 0;
     if (vk_result == VK_SUCCESS) {
         for (uint32_t i = 0; i < extension_count; i++) {
             if (strcmp(extensions[i].extensionName,
@@ -3563,14 +3566,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     reportf("DMA-BUF diagnostic extension availability: dma_buf=%d external_memory_fd=%d foreign_queue=%d.\n",
             dma_buf_extension_found, external_memory_fd_extension_found, foreign_queue_extension_found);
     free(extensions);
-    if (!ahb_extension_found) {
-        reportf("BLOCKED: device does not advertise %s.\n",
-                VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
-        goto ahb_probe_cleanup;
-    }
-    reportf("PASS: %s advertised.\n",
-            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
-
     uint32_t family_count = 0;
     get_queue_families(physicals[0], &family_count, NULL);
     if (family_count == 0 || family_count > 64) {
@@ -3580,7 +3575,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     VkQueueFamilyProperties families[64];
     memset(families, 0, sizeof(families));
     get_queue_families(physicals[0], &family_count, families);
-    uint32_t queue_family = UINT32_MAX;
     for (uint32_t i = 0; i < family_count; i++) {
         if (families[i].queueCount > 0
                 && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
@@ -3592,6 +3586,14 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         reportf("FAIL: no graphics queue family.\n");
         goto ahb_probe_cleanup;
     }
+    physical_ready = 1;
+    if (!ahb_extension_found) {
+        reportf("BLOCKED: device does not advertise %s; independent DMA-BUF export tests may still run.\n",
+                VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+        goto ahb_probe_cleanup;
+    }
+    reportf("PASS: %s advertised.\n",
+            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
 
     const char *enabled_extensions[] = {
         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
@@ -3927,9 +3929,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
     reportf("PASS: AHB-backed VkImage memory bound successfully.\n");
-    PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties =
-            (PFN_vkGetPhysicalDeviceMemoryProperties)icd_gipa(
-                    instance, "vkGetPhysicalDeviceMemoryProperties");
     int ahb_image_gpu_ok=run_ahb_gpu_write_readback(device, get_device_proc_addr, physicals[0],
             get_memory_properties, image, ahb, &actual_desc, queue_family);
     reportf("\nMESA LOG SNAPSHOT: after AHB RGBA image GPU readback.\n");
@@ -3962,12 +3961,13 @@ ahb_probe_cleanup:
                 create_device, get_device_proc_addr, get_external_buffer_properties,
                 get_memory_properties, physicals[0], queue_family, library, mesa_log_path);
     }
-    if (dma_buf_extension_found && external_memory_fd_extension_found) {
+    if (physical_ready && dma_buf_extension_found &&
+        external_memory_fd_extension_found && get_memory_properties) {
         run_driver_owned_dmabuf_export_battery(
                 create_device, get_device_proc_addr, get_external_buffer_properties,
                 get_memory_properties, physicals[0], queue_family, mesa_log_path);
     } else {
-        reportf("\nPANVK-OWNED DMA-BUF EXPORT BATTERY: BLOCKED (DMA_BUF or external_memory_fd extension unavailable).\n");
+        reportf("\nPANVK-OWNED DMA-BUF EXPORT BATTERY: BLOCKED (physical device/queue or DMA_BUF external-memory prerequisites unavailable).\n");
     }
     if (instance != VK_NULL_HANDLE && destroy_instance) destroy_instance(instance, NULL);
     if (ahb != NULL) AHardwareBuffer_release(ahb);
