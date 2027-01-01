@@ -58,6 +58,14 @@ jobs:
           echo "Android WSI patch applied:"
           git -C work/panvk diff --stat
 
+      - name: Harden Android WSI for RGBA8/FIFO and Kbase ordering
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/harden-panvk-android-wsi.py work/panvk
+          git -C work/panvk diff --check
+          git -C work/panvk diff --stat
+
       - name: Install LLVM 20 and build dependencies
         shell: bash
         run: |
