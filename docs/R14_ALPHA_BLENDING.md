@@ -17,7 +17,7 @@ Sobre clear preto:
 - Verde -> (0,128,0,128)
 - Azul -> (0,0,128,128)
 - Amarelo -> (128,128,0,128)
-- Preto -> (0,0,0,0)
+- Preto -> (0,0,0,128), pois o shader emite alpha 0,5 e o estágio alpha usa ONE / ZERO (preserva o alpha do fragmento).
 - Branco -> (128,128,128,128)
 
 Tolerância: 2 por canal.
