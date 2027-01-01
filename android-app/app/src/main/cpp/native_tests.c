@@ -6034,8 +6034,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkCommandBuffer command_buffer = VK_NULL_HANDLE;
-    VkSemaphore image_acquired = VK_NULL_HANDLE;
-    VkSemaphore render_complete = VK_NULL_HANDLE;
     VkFence submit_fence = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     PFN_vkDestroyInstance destroy_instance = NULL;
@@ -6043,7 +6041,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
     PFN_vkDestroyDevice destroy_device = NULL;
     PFN_vkDestroySwapchainKHR destroy_swapchain = NULL;
     PFN_vkDestroyCommandPool destroy_command_pool = NULL;
-    PFN_vkDestroySemaphore destroy_semaphore = NULL;
     PFN_vkDestroyFence destroy_fence = NULL;
     PFN_vkDeviceWaitIdle device_wait_idle = NULL;
     VkImage images[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
@@ -6428,8 +6425,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
     PFN_vkResetFences reset_fences = (PFN_vkResetFences)gdpa(device, "vkResetFences");
     PFN_vkQueueWaitIdle queue_wait_idle = (PFN_vkQueueWaitIdle)gdpa(device, "vkQueueWaitIdle");
     device_wait_idle = (PFN_vkDeviceWaitIdle)gdpa(device, "vkDeviceWaitIdle");
-    PFN_vkCreateSemaphore create_semaphore = (PFN_vkCreateSemaphore)gdpa(device, "vkCreateSemaphore");
-    destroy_semaphore = (PFN_vkDestroySemaphore)gdpa(device, "vkDestroySemaphore");
     PFN_vkCreateFence create_fence = (PFN_vkCreateFence)gdpa(device, "vkCreateFence");
     destroy_fence = (PFN_vkDestroyFence)gdpa(device, "vkDestroyFence");
 
@@ -6439,7 +6434,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
         !reset_command_buffer || !begin_command_buffer || !end_command_buffer ||
         !cmd_pipeline_barrier || !cmd_clear_color_image || !queue_submit ||
         !wait_for_fences || !reset_fences || !queue_wait_idle || !device_wait_idle ||
-        !create_semaphore || !destroy_semaphore || !create_fence || !destroy_fence) {
+        !create_fence || !destroy_fence) {
         reportf("FAIL: one or more required R10 device entrypoints are missing.\n");
         goto r10_cleanup;
     }
@@ -6513,20 +6508,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
         reportf("FAIL: vkAllocateCommandBuffers: %s (%d).\n", vk_result_name(vr), vr);
         goto r10_cleanup;
     }
-    vr = create_semaphore(device, &(VkSemaphoreCreateInfo){
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
-    }, NULL, &image_acquired);
-    if (vr != VK_SUCCESS || image_acquired == VK_NULL_HANDLE) {
-        reportf("FAIL: create image-acquired semaphore: %s (%d).\n", vk_result_name(vr), vr);
-        goto r10_cleanup;
-    }
-    vr = create_semaphore(device, &(VkSemaphoreCreateInfo){
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
-    }, NULL, &render_complete);
-    if (vr != VK_SUCCESS || render_complete == VK_NULL_HANDLE) {
-        reportf("FAIL: create render-complete semaphore: %s (%d).\n", vk_result_name(vr), vr);
-        goto r10_cleanup;
-    }
     vr = create_fence(device, &(VkFenceCreateInfo){
         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
     }, NULL, &submit_fence);
@@ -6534,7 +6515,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
         reportf("FAIL: create submit fence: %s (%d).\n", vk_result_name(vr), vr);
         goto r10_cleanup;
     }
-    reportf("PASS: command buffer, acquire/present semaphores and fence created.\n");
+    reportf("PASS: command buffer and fence created; serialized backend uses explicit fence waits without acquire/present semaphores.\n");
 
     const uint32_t stages[] = { 1, 10, 100, 500 };
     uint32_t previous_target = 0;
@@ -6547,7 +6528,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
         while (completed_frames < target) {
             uint32_t image_index = UINT32_MAX;
             vr = acquire_next_image(device, swapchain, 2000000000ULL,
-                                    image_acquired, VK_NULL_HANDLE, &image_index);
+                                    VK_NULL_HANDLE, VK_NULL_HANDLE, &image_index);
             if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
                 reportf("FAIL: vkAcquireNextImageKHR frame=%u returned %s (%d).\n",
                         completed_frames + 1, vk_result_name(vr), vr);
@@ -6649,16 +6630,15 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
                     break;
                 }
             }
-            VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
             VkSubmitInfo submit_info = {
                 .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                .waitSemaphoreCount = 1,
-                .pWaitSemaphores = &image_acquired,
-                .pWaitDstStageMask = &wait_stage,
+                .waitSemaphoreCount = 0,
+                .pWaitSemaphores = NULL,
+                .pWaitDstStageMask = NULL,
                 .commandBufferCount = 1,
                 .pCommandBuffers = &command_buffer,
-                .signalSemaphoreCount = 1,
-                .pSignalSemaphores = &render_complete
+                .signalSemaphoreCount = 0,
+                .pSignalSemaphores = NULL
             };
             vr = queue_submit(queue, 1, &submit_info, submit_fence);
             if (vr != VK_SUCCESS) {
@@ -6678,8 +6658,8 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
 
             VkPresentInfoKHR present_info = {
                 .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-                .waitSemaphoreCount = 1,
-                .pWaitSemaphores = &render_complete,
+                .waitSemaphoreCount = 0,
+                .pWaitSemaphores = NULL,
                 .swapchainCount = 1,
                 .pSwapchains = &swapchain,
                 .pImageIndices = &image_index
@@ -6743,10 +6723,6 @@ r10_cleanup:
     }
     if (submit_fence != VK_NULL_HANDLE && destroy_fence)
         destroy_fence(device, submit_fence, NULL);
-    if (image_acquired != VK_NULL_HANDLE && destroy_semaphore)
-        destroy_semaphore(device, image_acquired, NULL);
-    if (render_complete != VK_NULL_HANDLE && destroy_semaphore)
-        destroy_semaphore(device, render_complete, NULL);
     if (command_pool != VK_NULL_HANDLE && destroy_command_pool)
         destroy_command_pool(device, command_pool, NULL);
     if (swapchain != VK_NULL_HANDLE && destroy_swapchain)
