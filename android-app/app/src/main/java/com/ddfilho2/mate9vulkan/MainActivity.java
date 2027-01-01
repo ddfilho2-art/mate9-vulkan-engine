@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private static native String nativeProbeKbase();
     private static native String nativeProbeAhb(String driverPath);
     private static native String nativeProbeAndroidWsi(String driverPath, Surface surface);
+    private static native String nativeRunAndroidWsiPresent(String driverPath, Surface surface, int requestedFrames);
 
     static {
         System.loadLibrary("mate9vk");
@@ -154,6 +155,7 @@ public final class MainActivity extends Activity {
         addButton(pageContent, "BATERIA COMPLETA 4: Kbase + PanVK + AHB BLOB + Surface 300 frames", v -> runSelfTests());
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
         addButton(pageContent, "R8: auditar WSI Vulkan Android (Surface / Swapchain)", v -> runAndroidWsiAudit());
+        addButton(pageContent, "R10: swapchain Vulkan — apresentar 1 / 10 / 100 / 500 quadros", v -> runAndroidWsiPresentTest());
         addButton(pageContent, "TESTE R7: DMA-BUF próprio — 12 ciclos / 4 tamanhos", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
         addButton(pageContent, "Salvar resumo curto (TXT)", v -> saveSummaryReport());
@@ -800,6 +802,50 @@ public final class MainActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             });
         }, "mate9-surface-present").start();
+    }
+
+
+    private void runAndroidWsiPresentTest() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "Já existe um teste nativo em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        File driver = getImportedDriverFile();
+        if (!driver.isFile()) {
+            Toast.makeText(this, "Importe o driver PanVK R9 antes do teste R10.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Surface current = surfacePreview == null ? null : surfacePreview.getHolder().getSurface();
+        if (!surfaceAvailable || current == null || !current.isValid()) {
+            Toast.makeText(this, "Mantenha o aplicativo em primeiro plano até a SurfaceView ficar pronta.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        final Surface surface = current;
+        nativeTestsRunning = true;
+        if (statusView != null) statusView.setText("Status: R10 criando swapchain e apresentando quadros Vulkan...");
+        Toast.makeText(this, "R10: criando VkSwapchainKHR e executando até 500 apresentações.", Toast.LENGTH_LONG).show();
+        new Thread(() -> {
+            String result;
+            try {
+                result = nativeRunAndroidWsiPresent(driver.getAbsolutePath(), surface, 500);
+                result += "\\nJava Surface valid after R10: " + surface.isValid() + "\\n";
+                result += "SurfaceView lifecycle: available=" + surfaceAvailable
+                        + "; size=" + surfaceWidth + "x" + surfaceHeight + "\\n";
+            } catch (Throwable error) {
+                result = "FAIL: R10 Android Vulkan WSI JNI: " + describe(error) + "\\n";
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                appendReport("\\n\\n============================================================\\n");
+                appendReport("R10 ANDROID VULKAN SWAPCHAIN / PRESENT TEST\\n");
+                appendReport("============================================================\\n");
+                appendReport(finalResult);
+                nativeTestsRunning = false;
+                if (statusView != null) statusView.setText("Status: R10 concluído; confira criação da swapchain, quadros e VkResult.");
+                Toast.makeText(this, "R10 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-r10-swapchain-present").start();
     }
 
     private void runAndroidWsiAudit() {
