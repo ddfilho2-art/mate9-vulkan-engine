@@ -6426,6 +6426,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
     PFN_vkWaitForFences wait_for_fences = (PFN_vkWaitForFences)gdpa(device, "vkWaitForFences");
     PFN_vkResetFences reset_fences = (PFN_vkResetFences)gdpa(device, "vkResetFences");
     PFN_vkQueueWaitIdle queue_wait_idle = (PFN_vkQueueWaitIdle)gdpa(device, "vkQueueWaitIdle");
+    PFN_vkDeviceWaitIdle device_wait_idle = (PFN_vkDeviceWaitIdle)gdpa(device, "vkDeviceWaitIdle");
     PFN_vkCreateSemaphore create_semaphore = (PFN_vkCreateSemaphore)gdpa(device, "vkCreateSemaphore");
     destroy_semaphore = (PFN_vkDestroySemaphore)gdpa(device, "vkDestroySemaphore");
     PFN_vkCreateFence create_fence = (PFN_vkCreateFence)gdpa(device, "vkCreateFence");
@@ -6436,7 +6437,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
         !create_command_pool || !destroy_command_pool || !allocate_command_buffers ||
         !reset_command_buffer || !begin_command_buffer || !end_command_buffer ||
         !cmd_pipeline_barrier || !cmd_clear_color_image || !queue_submit ||
-        !wait_for_fences || !reset_fences || !queue_wait_idle ||
+        !wait_for_fences || !reset_fences || !queue_wait_idle || !device_wait_idle ||
         !create_semaphore || !destroy_semaphore || !create_fence || !destroy_fence) {
         reportf("FAIL: one or more required R10 device entrypoints are missing.\n");
         goto r10_cleanup;
@@ -6733,10 +6734,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
     (void)previous_target;
 
 r10_cleanup:
-    if (device != VK_NULL_HANDLE && queue != VK_NULL_HANDLE) {
-        PFN_vkDeviceWaitIdle wait_idle = (PFN_vkDeviceWaitIdle)
-            (destroy_device ? NULL : NULL);
-        (void)wait_idle;
+    if (device != VK_NULL_HANDLE && device_wait_idle != NULL) {
+        VkResult idle_result = device_wait_idle(device);
+        if (idle_result != VK_SUCCESS)
+            reportf("WARN: vkDeviceWaitIdle during cleanup returned %s (%d).\\n",
+                    vk_result_name(idle_result), idle_result);
     }
     if (submit_fence != VK_NULL_HANDLE && destroy_fence)
         destroy_fence(device, submit_fence, NULL);
