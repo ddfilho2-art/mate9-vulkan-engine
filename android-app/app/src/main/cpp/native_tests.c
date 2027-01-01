@@ -255,6 +255,9 @@ static const char *vk_result_name(VkResult result) {
         case VK_ERROR_INCOMPATIBLE_DRIVER: return "VK_ERROR_INCOMPATIBLE_DRIVER";
         case VK_ERROR_TOO_MANY_OBJECTS: return "VK_ERROR_TOO_MANY_OBJECTS";
         case VK_ERROR_FORMAT_NOT_SUPPORTED: return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        case VK_SUBOPTIMAL_KHR: return "VK_SUBOPTIMAL_KHR";
+        case VK_ERROR_OUT_OF_DATE_KHR: return "VK_ERROR_OUT_OF_DATE_KHR";
+        case VK_ERROR_SURFACE_LOST_KHR: return "VK_ERROR_SURFACE_LOST_KHR";
         default: return "VK_RESULT_UNKNOWN";
     }
 }
@@ -5977,5 +5980,785 @@ r8_wsi_cleanup:
     (*env)->ReleaseStringUTFChars(env, driver_path, path);
     if (result_code == 0)
         reportf("R8 classification: BLOCKED is not a test failure; it means the direct ICD does not expose the requested WSI path.\n");
+    return (*env)->NewStringUTF(env, report_buffer);
+}
+
+
+/* R10: create a real Android VkSwapchainKHR, acquire images, submit GPU
+ * transfer clears, and present them through the experimental AHB WSI path.
+ * This is a correctness probe, not a performance/zero-copy implementation.
+ */
+static double mate9_wsi_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
+        JNIEnv *env, jclass clazz, jstring driver_path, jobject java_surface,
+        jint requested_frames)
+{
+    (void)clazz;
+    report_length = 0;
+    report_buffer[0] = '\0';
+    reportf("\n============================================================\n");
+    reportf("R10 ANDROID VULKAN SWAPCHAIN / PRESENT TEST\n");
+    reportf("============================================================\n");
+    reportf("Process UID: %u\n", (unsigned)getuid());
+    reportf("Mode: direct PanVK ICD; real VkSurfaceKHR/VkSwapchainKHR; GPU clear + present.\n");
+    reportf("Backend note: experimental AHardwareBuffer -> CPU copy -> ANativeWindow.\n");
+    reportf("This is not a zero-copy or FPS benchmark.\n");
+
+    if (driver_path == NULL || java_surface == NULL) {
+        reportf("BLOCKED: driver path or Android Surface is null.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+    if (requested_frames < 1 || requested_frames > 500) {
+        reportf("FAIL: requested frame count must be between 1 and 500.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+
+    const char *path = (*env)->GetStringUTFChars(env, driver_path, NULL);
+    if (path == NULL) {
+        reportf("FAIL: could not read PanVK driver path.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+
+    void *library = NULL;
+    ANativeWindow *window = NULL;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkCommandPool command_pool = VK_NULL_HANDLE;
+    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+    VkSemaphore image_acquired = VK_NULL_HANDLE;
+    VkSemaphore render_complete = VK_NULL_HANDLE;
+    VkFence submit_fence = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    PFN_vkDestroyInstance destroy_instance = NULL;
+    PFN_vkDestroySurfaceKHR destroy_surface = NULL;
+    PFN_vkDestroyDevice destroy_device = NULL;
+    PFN_vkDestroySwapchainKHR destroy_swapchain = NULL;
+    PFN_vkDestroyCommandPool destroy_command_pool = NULL;
+    PFN_vkDestroySemaphore destroy_semaphore = NULL;
+    PFN_vkDestroyFence destroy_fence = NULL;
+    VkImage images[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
+    VkImageLayout image_layouts[4] = {
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_UNDEFINED
+    };
+    uint32_t image_count = 0;
+    uint32_t acquired_count = 0;
+    uint32_t submitted_count = 0;
+    uint32_t present_calls = 0;
+    uint32_t present_success = 0;
+    uint32_t present_suboptimal = 0;
+    uint32_t present_failures = 0;
+    uint32_t completed_frames = 0;
+    int result_ok = 0;
+
+    reportf("Driver path: %s\n", path);
+    window = ANativeWindow_fromSurface(env, java_surface);
+    if (window == NULL) {
+        reportf("FAIL: ANativeWindow_fromSurface returned NULL.\n");
+        goto r10_cleanup;
+    }
+    reportf("PASS: Android native window acquired: %dx%d format=%d.\n",
+            ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
+            ANativeWindow_getFormat(window));
+
+    library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL) {
+        const char *error = dlerror();
+        reportf("FAIL: PanVK dlopen: %s\n", error ? error : "unknown error");
+        goto r10_cleanup;
+    }
+    reportf("PASS: imported PanVK ICD loaded.\n");
+
+    PFN_vkIcdGetInstanceProcAddr icd_gipa =
+        (PFN_vkIcdGetInstanceProcAddr)load_symbol(library, "vk_icdGetInstanceProcAddr");
+    if (icd_gipa == NULL) {
+        reportf("FAIL: vk_icdGetInstanceProcAddr missing.\n");
+        goto r10_cleanup;
+    }
+
+    PFN_vkEnumerateInstanceExtensionProperties enumerate_instance_extensions =
+        (PFN_vkEnumerateInstanceExtensionProperties)
+        icd_gipa(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+    PFN_vkCreateInstance create_instance =
+        (PFN_vkCreateInstance)icd_gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    if (enumerate_instance_extensions == NULL || create_instance == NULL) {
+        reportf("FAIL: instance extension enumeration/create entrypoint missing.\n");
+        goto r10_cleanup;
+    }
+
+    uint32_t instance_ext_count = 0;
+    VkResult vr = enumerate_instance_extensions(NULL, &instance_ext_count, NULL);
+    if (vr != VK_SUCCESS || instance_ext_count > 256) {
+        reportf("FAIL: instance extension count query: %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, instance_ext_count);
+        goto r10_cleanup;
+    }
+    VkExtensionProperties *instance_exts = (VkExtensionProperties *)
+        calloc(instance_ext_count ? instance_ext_count : 1, sizeof(VkExtensionProperties));
+    if (instance_exts == NULL) {
+        reportf("FAIL: instance extension allocation failed.\n");
+        goto r10_cleanup;
+    }
+    vr = enumerate_instance_extensions(NULL, &instance_ext_count, instance_exts);
+    int has_surface = vr == VK_SUCCESS &&
+        mate9_wsi_has_extension(instance_exts, instance_ext_count, VK_KHR_SURFACE_EXTENSION_NAME);
+    int has_android_surface = vr == VK_SUCCESS &&
+        mate9_wsi_has_extension(instance_exts, instance_ext_count, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+    free(instance_exts);
+    if (vr != VK_SUCCESS || !has_surface || !has_android_surface) {
+        reportf("BLOCKED: required instance extensions unavailable (surface=%d android_surface=%d, %s).\n",
+                has_surface, has_android_surface, vk_result_name(vr));
+        goto r10_cleanup;
+    }
+
+    const char *instance_ext_names[] = {
+        VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME
+    };
+    VkApplicationInfo app_info = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName = "Mate9 Vulkan Engine R10",
+        .applicationVersion = 10,
+        .pEngineName = "Mate9 Vulkan Engine",
+        .engineVersion = 10,
+        .apiVersion = VK_API_VERSION_1_0
+    };
+    VkInstanceCreateInfo instance_info = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app_info,
+        .enabledExtensionCount = 2,
+        .ppEnabledExtensionNames = instance_ext_names
+    };
+    vr = create_instance(&instance_info, NULL, &instance);
+    if (vr != VK_SUCCESS || instance == VK_NULL_HANDLE) {
+        reportf("FAIL: vkCreateInstance: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    reportf("PASS: VkInstance created with Android WSI extensions.\n");
+
+    PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)icd_gipa;
+    PFN_vkEnumeratePhysicalDevices enumerate_physical_devices =
+        (PFN_vkEnumeratePhysicalDevices)gipa(instance, "vkEnumeratePhysicalDevices");
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties get_queue_families =
+        (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    PFN_vkEnumerateDeviceExtensionProperties enumerate_device_extensions =
+        (PFN_vkEnumerateDeviceExtensionProperties)gipa(instance, "vkEnumerateDeviceExtensionProperties");
+    PFN_vkCreateDevice create_device =
+        (PFN_vkCreateDevice)gipa(instance, "vkCreateDevice");
+    PFN_vkCreateAndroidSurfaceKHR create_android_surface =
+        (PFN_vkCreateAndroidSurfaceKHR)gipa(instance, "vkCreateAndroidSurfaceKHR");
+    PFN_vkGetPhysicalDeviceSurfaceSupportKHR get_surface_support =
+        (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)gipa(instance, "vkGetPhysicalDeviceSurfaceSupportKHR");
+    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surface_capabilities =
+        (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)gipa(instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    PFN_vkGetPhysicalDeviceSurfaceFormatsKHR get_surface_formats =
+        (PFN_vkGetPhysicalDeviceSurfaceFormatsKHR)gipa(instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+    PFN_vkGetPhysicalDeviceSurfacePresentModesKHR get_present_modes =
+        (PFN_vkGetPhysicalDeviceSurfacePresentModesKHR)gipa(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+    destroy_instance = (PFN_vkDestroyInstance)gipa(instance, "vkDestroyInstance");
+    destroy_surface = (PFN_vkDestroySurfaceKHR)gipa(instance, "vkDestroySurfaceKHR");
+
+    if (!enumerate_physical_devices || !get_queue_families || !enumerate_device_extensions ||
+        !create_device || !create_android_surface || !get_surface_support ||
+        !get_surface_capabilities || !get_surface_formats || !get_present_modes ||
+        !destroy_instance || !destroy_surface) {
+        reportf("FAIL: one or more required instance-level WSI entrypoints are missing.\n");
+        goto r10_cleanup;
+    }
+
+    vr = create_android_surface(instance,
+        &(VkAndroidSurfaceCreateInfoKHR){
+            .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+            .window = window
+        }, NULL, &surface);
+    if (vr != VK_SUCCESS || surface == VK_NULL_HANDLE) {
+        reportf("FAIL: vkCreateAndroidSurfaceKHR: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    reportf("PASS: VkSurfaceKHR created for R10.\n");
+
+    uint32_t physical_count = 0;
+    vr = enumerate_physical_devices(instance, &physical_count, NULL);
+    if (vr != VK_SUCCESS || physical_count == 0 || physical_count > 16) {
+        reportf("FAIL: physical-device count query: %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, physical_count);
+        goto r10_cleanup;
+    }
+    VkPhysicalDevice physical_devices[16];
+    vr = enumerate_physical_devices(instance, &physical_count, physical_devices);
+    if (vr != VK_SUCCESS || physical_count == 0) {
+        reportf("FAIL: physical-device enumeration: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    VkPhysicalDevice physical = physical_devices[0];
+
+    uint32_t family_count = 0;
+    get_queue_families(physical, &family_count, NULL);
+    if (family_count == 0 || family_count > 64) {
+        reportf("FAIL: queue-family count invalid: %u.\n", family_count);
+        goto r10_cleanup;
+    }
+    VkQueueFamilyProperties families[64];
+    memset(families, 0, sizeof(families));
+    get_queue_families(physical, &family_count, families);
+    uint32_t present_family = UINT32_MAX;
+    for (uint32_t i = 0; i < family_count; i++) {
+        if (families[i].queueCount == 0 ||
+            !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+            continue;
+        VkBool32 supported = VK_FALSE;
+        vr = get_surface_support(physical, i, surface, &supported);
+        reportf("Queue family %u: flags=0x%x count=%u present=%u (%s).\n",
+                i, families[i].queueFlags, families[i].queueCount, supported, vk_result_name(vr));
+        if (vr == VK_SUCCESS && supported) {
+            present_family = i;
+            break;
+        }
+    }
+    if (present_family == UINT32_MAX) {
+        reportf("BLOCKED: no graphics queue family supports presentation to this Surface.\n");
+        goto r10_cleanup;
+    }
+    reportf("PASS: graphics/present queue family=%u.\n", present_family);
+
+    uint32_t device_ext_count = 0;
+    vr = enumerate_device_extensions(physical, NULL, &device_ext_count, NULL);
+    if (vr != VK_SUCCESS || device_ext_count > 512) {
+        reportf("FAIL: device extension count query: %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, device_ext_count);
+        goto r10_cleanup;
+    }
+    VkExtensionProperties *device_exts = (VkExtensionProperties *)
+        calloc(device_ext_count ? device_ext_count : 1, sizeof(VkExtensionProperties));
+    if (device_exts == NULL) {
+        reportf("FAIL: device extension allocation failed.\n");
+        goto r10_cleanup;
+    }
+    vr = enumerate_device_extensions(physical, NULL, &device_ext_count, device_exts);
+    int has_swapchain = vr == VK_SUCCESS &&
+        mate9_wsi_has_extension(device_exts, device_ext_count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    free(device_exts);
+    if (vr != VK_SUCCESS || !has_swapchain) {
+        reportf("BLOCKED: VK_KHR_swapchain unavailable (%s).\n", vk_result_name(vr));
+        goto r10_cleanup;
+    }
+
+    VkSurfaceCapabilitiesKHR caps;
+    memset(&caps, 0, sizeof(caps));
+    vr = get_surface_capabilities(physical, surface, &caps);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: vkGetPhysicalDeviceSurfaceCapabilitiesKHR: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    reportf("PASS: surface caps minImages=%u maxImages=%u current=%ux%u usage=0x%x transforms=0x%x alpha=0x%x.\n",
+            caps.minImageCount, caps.maxImageCount, caps.currentExtent.width,
+            caps.currentExtent.height, caps.supportedUsageFlags,
+            caps.supportedTransforms, caps.supportedCompositeAlpha);
+    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+        reportf("BLOCKED: surface does not support VK_IMAGE_USAGE_TRANSFER_DST_BIT required by R10 clear test.\n");
+        goto r10_cleanup;
+    }
+
+    uint32_t format_count = 0;
+    vr = get_surface_formats(physical, surface, &format_count, NULL);
+    if (vr != VK_SUCCESS || format_count == 0 || format_count > 128) {
+        reportf("FAIL: surface format count query: %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, format_count);
+        goto r10_cleanup;
+    }
+    VkSurfaceFormatKHR *formats = (VkSurfaceFormatKHR *)
+        calloc(format_count, sizeof(VkSurfaceFormatKHR));
+    if (formats == NULL) {
+        reportf("FAIL: surface format allocation failed.\n");
+        goto r10_cleanup;
+    }
+    vr = get_surface_formats(physical, surface, &format_count, formats);
+    if (vr != VK_SUCCESS) {
+        reportf("FAIL: surface format query: %s (%d).\n", vk_result_name(vr), vr);
+        free(formats);
+        goto r10_cleanup;
+    }
+    VkSurfaceFormatKHR selected_format = { VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    for (uint32_t i = 0; i < format_count; i++) {
+        if (formats[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
+            selected_format = formats[i];
+            break;
+        }
+        if (selected_format.format == VK_FORMAT_UNDEFINED &&
+            formats[i].format == VK_FORMAT_UNDEFINED)
+            selected_format = (VkSurfaceFormatKHR){ VK_FORMAT_R8G8B8A8_UNORM, formats[i].colorSpace };
+    }
+    free(formats);
+    if (selected_format.format != VK_FORMAT_R8G8B8A8_UNORM) {
+        reportf("BLOCKED: R10 backend requires VK_FORMAT_R8G8B8A8_UNORM, not advertised.\n");
+        goto r10_cleanup;
+    }
+
+    uint32_t mode_count = 0;
+    vr = get_present_modes(physical, surface, &mode_count, NULL);
+    if (vr != VK_SUCCESS || mode_count == 0 || mode_count > 128) {
+        reportf("FAIL: present-mode count query: %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, mode_count);
+        goto r10_cleanup;
+    }
+    VkPresentModeKHR *modes = (VkPresentModeKHR *)calloc(mode_count, sizeof(VkPresentModeKHR));
+    if (modes == NULL) {
+        reportf("FAIL: present-mode allocation failed.\n");
+        goto r10_cleanup;
+    }
+    vr = get_present_modes(physical, surface, &mode_count, modes);
+    int fifo_supported = 0;
+    if (vr == VK_SUCCESS) {
+        for (uint32_t i = 0; i < mode_count; i++)
+            if (modes[i] == VK_PRESENT_MODE_FIFO_KHR) fifo_supported = 1;
+    }
+    free(modes);
+    if (vr != VK_SUCCESS || !fifo_supported) {
+        reportf("BLOCKED: FIFO present mode not supported (%s).\n", vk_result_name(vr));
+        goto r10_cleanup;
+    }
+
+    VkExtent2D extent = caps.currentExtent;
+    if (extent.width == UINT32_MAX || extent.height == UINT32_MAX) {
+        uint32_t width = (uint32_t)ANativeWindow_getWidth(window);
+        uint32_t height = (uint32_t)ANativeWindow_getHeight(window);
+        if (width < caps.minImageExtent.width) width = caps.minImageExtent.width;
+        if (height < caps.minImageExtent.height) height = caps.minImageExtent.height;
+        if (width > caps.maxImageExtent.width) width = caps.maxImageExtent.width;
+        if (height > caps.maxImageExtent.height) height = caps.maxImageExtent.height;
+        extent.width = width;
+        extent.height = height;
+    }
+    if (extent.width == 0 || extent.height == 0) {
+        reportf("BLOCKED: selected surface extent is zero.\n");
+        goto r10_cleanup;
+    }
+
+    VkCompositeAlphaFlagBitsKHR composite_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    const VkCompositeAlphaFlagBitsKHR alpha_candidates[] = {
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR
+    };
+    int alpha_found = 0;
+    for (uint32_t i = 0; i < sizeof(alpha_candidates) / sizeof(alpha_candidates[0]); i++) {
+        if (caps.supportedCompositeAlpha & alpha_candidates[i]) {
+            composite_alpha = alpha_candidates[i];
+            alpha_found = 1;
+            break;
+        }
+    }
+    if (!alpha_found) {
+        reportf("FAIL: no supported composite alpha mode.\n");
+        goto r10_cleanup;
+    }
+    VkSurfaceTransformFlagBitsKHR transform = caps.currentTransform;
+    if (!(caps.supportedTransforms & transform)) {
+        reportf("FAIL: current surface transform is not in supportedTransforms.\n");
+        goto r10_cleanup;
+    }
+
+    uint32_t requested_image_count = caps.minImageCount + 1;
+    if (caps.maxImageCount != 0 && requested_image_count > caps.maxImageCount)
+        requested_image_count = caps.maxImageCount;
+    if (requested_image_count < caps.minImageCount || requested_image_count > 4) {
+        reportf("BLOCKED: supported swapchain image count is outside backend range (min=%u max=%u).\n",
+                caps.minImageCount, caps.maxImageCount);
+        goto r10_cleanup;
+    }
+    reportf("Selected swapchain: format=%d colorSpace=%d extent=%ux%u images=%u usage=TRANSFER_DST mode=FIFO transform=0x%x alpha=0x%x.\n",
+            selected_format.format, selected_format.colorSpace, extent.width, extent.height,
+            requested_image_count, transform, composite_alpha);
+
+    float queue_priority = 1.0f;
+    VkDeviceQueueCreateInfo queue_info = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = present_family,
+        .queueCount = 1,
+        .pQueuePriorities = &queue_priority
+    };
+    const char *device_ext_names[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    VkDeviceCreateInfo device_info = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1,
+        .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = 1,
+        .ppEnabledExtensionNames = device_ext_names
+    };
+    vr = create_device(physical, &device_info, NULL, &device);
+    if (vr != VK_SUCCESS || device == VK_NULL_HANDLE) {
+        reportf("FAIL: vkCreateDevice with VK_KHR_swapchain: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    reportf("PASS: VkDevice created with VK_KHR_swapchain.\n");
+
+    PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(instance, "vkGetDeviceProcAddr");
+    if (gdpa == NULL) {
+        reportf("FAIL: vkGetDeviceProcAddr missing.\n");
+        goto r10_cleanup;
+    }
+    destroy_device = (PFN_vkDestroyDevice)gdpa(device, "vkDestroyDevice");
+    PFN_vkGetDeviceQueue get_device_queue = (PFN_vkGetDeviceQueue)gdpa(device, "vkGetDeviceQueue");
+    PFN_vkCreateSwapchainKHR create_swapchain = (PFN_vkCreateSwapchainKHR)gdpa(device, "vkCreateSwapchainKHR");
+    destroy_swapchain = (PFN_vkDestroySwapchainKHR)gdpa(device, "vkDestroySwapchainKHR");
+    PFN_vkGetSwapchainImagesKHR get_swapchain_images = (PFN_vkGetSwapchainImagesKHR)gdpa(device, "vkGetSwapchainImagesKHR");
+    PFN_vkAcquireNextImageKHR acquire_next_image = (PFN_vkAcquireNextImageKHR)gdpa(device, "vkAcquireNextImageKHR");
+    PFN_vkQueuePresentKHR queue_present = (PFN_vkQueuePresentKHR)gdpa(device, "vkQueuePresentKHR");
+    PFN_vkCreateCommandPool create_command_pool = (PFN_vkCreateCommandPool)gdpa(device, "vkCreateCommandPool");
+    destroy_command_pool = (PFN_vkDestroyCommandPool)gdpa(device, "vkDestroyCommandPool");
+    PFN_vkAllocateCommandBuffers allocate_command_buffers = (PFN_vkAllocateCommandBuffers)gdpa(device, "vkAllocateCommandBuffers");
+    PFN_vkResetCommandBuffer reset_command_buffer = (PFN_vkResetCommandBuffer)gdpa(device, "vkResetCommandBuffer");
+    PFN_vkBeginCommandBuffer begin_command_buffer = (PFN_vkBeginCommandBuffer)gdpa(device, "vkBeginCommandBuffer");
+    PFN_vkEndCommandBuffer end_command_buffer = (PFN_vkEndCommandBuffer)gdpa(device, "vkEndCommandBuffer");
+    PFN_vkCmdPipelineBarrier cmd_pipeline_barrier = (PFN_vkCmdPipelineBarrier)gdpa(device, "vkCmdPipelineBarrier");
+    PFN_vkCmdClearColorImage cmd_clear_color_image = (PFN_vkCmdClearColorImage)gdpa(device, "vkCmdClearColorImage");
+    PFN_vkQueueSubmit queue_submit = (PFN_vkQueueSubmit)gdpa(device, "vkQueueSubmit");
+    PFN_vkWaitForFences wait_for_fences = (PFN_vkWaitForFences)gdpa(device, "vkWaitForFences");
+    PFN_vkResetFences reset_fences = (PFN_vkResetFences)gdpa(device, "vkResetFences");
+    PFN_vkQueueWaitIdle queue_wait_idle = (PFN_vkQueueWaitIdle)gdpa(device, "vkQueueWaitIdle");
+    PFN_vkCreateSemaphore create_semaphore = (PFN_vkCreateSemaphore)gdpa(device, "vkCreateSemaphore");
+    destroy_semaphore = (PFN_vkDestroySemaphore)gdpa(device, "vkDestroySemaphore");
+    PFN_vkCreateFence create_fence = (PFN_vkCreateFence)gdpa(device, "vkCreateFence");
+    destroy_fence = (PFN_vkDestroyFence)gdpa(device, "vkDestroyFence");
+
+    if (!destroy_device || !get_device_queue || !create_swapchain || !destroy_swapchain ||
+        !get_swapchain_images || !acquire_next_image || !queue_present ||
+        !create_command_pool || !destroy_command_pool || !allocate_command_buffers ||
+        !reset_command_buffer || !begin_command_buffer || !end_command_buffer ||
+        !cmd_pipeline_barrier || !cmd_clear_color_image || !queue_submit ||
+        !wait_for_fences || !reset_fences || !queue_wait_idle ||
+        !create_semaphore || !destroy_semaphore || !create_fence || !destroy_fence) {
+        reportf("FAIL: one or more required R10 device entrypoints are missing.\n");
+        goto r10_cleanup;
+    }
+    get_device_queue(device, present_family, 0, &queue);
+    if (queue == VK_NULL_HANDLE) {
+        reportf("FAIL: vkGetDeviceQueue returned a null queue.\n");
+        goto r10_cleanup;
+    }
+
+    VkSwapchainCreateInfoKHR swapchain_info = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .surface = surface,
+        .minImageCount = requested_image_count,
+        .imageFormat = selected_format.format,
+        .imageColorSpace = selected_format.colorSpace,
+        .imageExtent = extent,
+        .imageArrayLayers = 1,
+        .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .preTransform = transform,
+        .compositeAlpha = composite_alpha,
+        .presentMode = VK_PRESENT_MODE_FIFO_KHR,
+        .clipped = VK_TRUE,
+        .oldSwapchain = VK_NULL_HANDLE
+    };
+    vr = create_swapchain(device, &swapchain_info, NULL, &swapchain);
+    reportf("%s: vkCreateSwapchainKHR returned %s (%d).\n",
+            vr == VK_SUCCESS && swapchain != VK_NULL_HANDLE ? "PASS" : "FAIL",
+            vk_result_name(vr), vr);
+    if (vr != VK_SUCCESS || swapchain == VK_NULL_HANDLE)
+        goto r10_cleanup;
+
+    vr = get_swapchain_images(device, swapchain, &image_count, NULL);
+    if (vr != VK_SUCCESS || image_count < caps.minImageCount || image_count > 4) {
+        reportf("FAIL: swapchain image count query returned %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, image_count);
+        goto r10_cleanup;
+    }
+    vr = get_swapchain_images(device, swapchain, &image_count, images);
+    if (vr != VK_SUCCESS || image_count == 0 || image_count > 4) {
+        reportf("FAIL: vkGetSwapchainImagesKHR returned %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, image_count);
+        goto r10_cleanup;
+    }
+    for (uint32_t i = 0; i < image_count; i++) {
+        if (images[i] == VK_NULL_HANDLE) {
+            reportf("FAIL: swapchain image[%u] is VK_NULL_HANDLE.\n", i);
+            goto r10_cleanup;
+        }
+    }
+    reportf("PASS: swapchain created and %u non-null images enumerated.\n", image_count);
+
+    VkCommandPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex = present_family
+    };
+    vr = create_command_pool(device, &pool_info, NULL, &command_pool);
+    if (vr != VK_SUCCESS || command_pool == VK_NULL_HANDLE) {
+        reportf("FAIL: vkCreateCommandPool: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    VkCommandBufferAllocateInfo command_alloc = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = command_pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1
+    };
+    vr = allocate_command_buffers(device, &command_alloc, &command_buffer);
+    if (vr != VK_SUCCESS || command_buffer == VK_NULL_HANDLE) {
+        reportf("FAIL: vkAllocateCommandBuffers: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    vr = create_semaphore(device, &(VkSemaphoreCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+    }, NULL, &image_acquired);
+    if (vr != VK_SUCCESS || image_acquired == VK_NULL_HANDLE) {
+        reportf("FAIL: create image-acquired semaphore: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    vr = create_semaphore(device, &(VkSemaphoreCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+    }, NULL, &render_complete);
+    if (vr != VK_SUCCESS || render_complete == VK_NULL_HANDLE) {
+        reportf("FAIL: create render-complete semaphore: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    vr = create_fence(device, &(VkFenceCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
+    }, NULL, &submit_fence);
+    if (vr != VK_SUCCESS || submit_fence == VK_NULL_HANDLE) {
+        reportf("FAIL: create submit fence: %s (%d).\n", vk_result_name(vr), vr);
+        goto r10_cleanup;
+    }
+    reportf("PASS: command buffer, acquire/present semaphores and fence created.\n");
+
+    const uint32_t stages[] = { 1, 10, 100, 500 };
+    uint32_t previous_target = 0;
+    double total_start_ms = mate9_wsi_now_ms();
+    int stage_failed = 0;
+    for (uint32_t stage_i = 0; stage_i < 4; stage_i++) {
+        uint32_t target = stages[stage_i];
+        if (target > (uint32_t)requested_frames) break;
+        double stage_start_ms = mate9_wsi_now_ms();
+        while (completed_frames < target) {
+            uint32_t image_index = UINT32_MAX;
+            vr = acquire_next_image(device, swapchain, 2000000000ULL,
+                                    image_acquired, VK_NULL_HANDLE, &image_index);
+            if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
+                reportf("FAIL: vkAcquireNextImageKHR frame=%u returned %s (%d).\n",
+                        completed_frames + 1, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+            if (image_index >= image_count) {
+                reportf("FAIL: acquire returned out-of-range image index %u (imageCount=%u).\n",
+                        image_index, image_count);
+                stage_failed = 1;
+                break;
+            }
+            acquired_count++;
+            vr = reset_command_buffer(command_buffer, 0);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: vkResetCommandBuffer frame=%u: %s (%d).\n",
+                        completed_frames + 1, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+            VkCommandBufferBeginInfo begin_info = {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+            };
+            vr = begin_command_buffer(command_buffer, &begin_info);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: vkBeginCommandBuffer frame=%u: %s (%d).\n",
+                        completed_frames + 1, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+            VkImageMemoryBarrier to_transfer = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = image_layouts[image_index],
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = images[image_index],
+                .subresourceRange = {
+                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                    .baseMipLevel = 0,
+                    .levelCount = 1,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1
+                }
+            };
+            VkPipelineStageFlags source_stage =
+                image_layouts[image_index] == VK_IMAGE_LAYOUT_UNDEFINED
+                    ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+                    : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+            cmd_pipeline_barrier(command_buffer, source_stage,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &to_transfer);
+            const float colors[5][4] = {
+                { 1.0f, 0.0f, 0.0f, 1.0f },
+                { 0.0f, 1.0f, 0.0f, 1.0f },
+                { 0.0f, 0.0f, 1.0f, 1.0f },
+                { 1.0f, 1.0f, 1.0f, 1.0f },
+                { 0.0f, 0.0f, 0.0f, 1.0f }
+            };
+            VkClearColorValue clear_color;
+            memcpy(clear_color.float32, colors[completed_frames % 5], sizeof(clear_color.float32));
+            VkImageSubresourceRange range = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1
+            };
+            cmd_clear_color_image(command_buffer, images[image_index],
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear_color, 1, &range);
+            VkImageMemoryBarrier to_present = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = 0,
+                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = images[image_index],
+                .subresourceRange = range
+            };
+            cmd_pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &to_present);
+            vr = end_command_buffer(command_buffer);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: vkEndCommandBuffer frame=%u: %s (%d).\n",
+                        completed_frames + 1, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+            if (submitted_count > 0) {
+                vr = reset_fences(device, 1, &submit_fence);
+                if (vr != VK_SUCCESS) {
+                    reportf("FAIL: vkResetFences frame=%u: %s (%d).\n",
+                            completed_frames + 1, vk_result_name(vr), vr);
+                    stage_failed = 1;
+                    break;
+                }
+            }
+            VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            VkSubmitInfo submit_info = {
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .waitSemaphoreCount = 1,
+                .pWaitSemaphores = &image_acquired,
+                .pWaitDstStageMask = &wait_stage,
+                .commandBufferCount = 1,
+                .pCommandBuffers = &command_buffer,
+                .signalSemaphoreCount = 1,
+                .pSignalSemaphores = &render_complete
+            };
+            vr = queue_submit(queue, 1, &submit_info, submit_fence);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: vkQueueSubmit frame=%u: %s (%d).\n",
+                        completed_frames + 1, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+            submitted_count++;
+            vr = wait_for_fences(device, 1, &submit_fence, VK_TRUE, 10000000000ULL);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: vkWaitForFences frame=%u: %s (%d).\n",
+                        completed_frames + 1, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+
+            VkPresentInfoKHR present_info = {
+                .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                .waitSemaphoreCount = 1,
+                .pWaitSemaphores = &render_complete,
+                .swapchainCount = 1,
+                .pSwapchains = &swapchain,
+                .pImageIndices = &image_index
+            };
+            present_calls++;
+            vr = queue_present(queue, &present_info);
+            if (vr == VK_SUCCESS) {
+                present_success++;
+            } else if (vr == VK_SUBOPTIMAL_KHR) {
+                present_suboptimal++;
+            } else {
+                present_failures++;
+                reportf("FAIL: vkQueuePresentKHR frame=%u image=%u returned %s (%d).\n",
+                        completed_frames + 1, image_index, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+            vr = queue_wait_idle(queue);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: vkQueueWaitIdle after present frame=%u: %s (%d).\n",
+                        completed_frames + 1, vk_result_name(vr), vr);
+                stage_failed = 1;
+                break;
+            }
+            image_layouts[image_index] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            completed_frames++;
+        }
+        double stage_elapsed = mate9_wsi_now_ms() - stage_start_ms;
+        reportf("%s: R10 frame tier %u/%u completed in %.2f ms (acquired=%u submitted=%u presentCalls=%u success=%u suboptimal=%u failures=%u).\n",
+                !stage_failed && completed_frames >= target ? "PASS" : "FAIL",
+                target, (uint32_t)requested_frames, stage_elapsed,
+                acquired_count, submitted_count, present_calls,
+                present_success, present_suboptimal, present_failures);
+        if (stage_failed) break;
+        previous_target = target;
+    }
+
+    reportf("\nR10 COUNTERS: swapchainImages=%u acquired=%u submitted=%u presentCalls=%u presentSuccess=%u presentSuboptimal=%u presentFailures=%u completedFrames=%u.\n",
+            image_count, acquired_count, submitted_count, present_calls,
+            present_success, present_suboptimal, present_failures, completed_frames);
+    reportf("R10 TOTAL FRAME TIME: %.2f ms; completed=%u requested=%u.\n",
+            mate9_wsi_now_ms() - total_start_ms, completed_frames, (uint32_t)requested_frames);
+    if (!stage_failed && completed_frames == (uint32_t)requested_frames &&
+        acquired_count == submitted_count && submitted_count == present_calls &&
+        present_failures == 0 && present_success + present_suboptimal == present_calls) {
+        reportf("PASS: R10 Vulkan swapchain acquire -> GPU clear submit -> queue present completed %u/%u frames.\n",
+                completed_frames, (uint32_t)requested_frames);
+        reportf("VISUAL CONFIRMATION: inspect the SurfaceView for red/green/blue/white/black full-screen frames; API success alone does not prove panel scanout.\n");
+        result_ok = 1;
+    } else {
+        reportf("FAIL: R10 Vulkan presentation sequence incomplete; see per-frame VkResult and counters above.\n");
+    }
+    (void)previous_target;
+
+r10_cleanup:
+    if (device != VK_NULL_HANDLE && queue != VK_NULL_HANDLE) {
+        PFN_vkDeviceWaitIdle wait_idle = (PFN_vkDeviceWaitIdle)
+            (destroy_device ? NULL : NULL);
+        (void)wait_idle;
+    }
+    if (submit_fence != VK_NULL_HANDLE && destroy_fence)
+        destroy_fence(device, submit_fence, NULL);
+    if (image_acquired != VK_NULL_HANDLE && destroy_semaphore)
+        destroy_semaphore(device, image_acquired, NULL);
+    if (render_complete != VK_NULL_HANDLE && destroy_semaphore)
+        destroy_semaphore(device, render_complete, NULL);
+    if (command_pool != VK_NULL_HANDLE && destroy_command_pool)
+        destroy_command_pool(device, command_pool, NULL);
+    if (swapchain != VK_NULL_HANDLE && destroy_swapchain)
+        destroy_swapchain(device, swapchain, NULL);
+    if (device != VK_NULL_HANDLE && destroy_device)
+        destroy_device(device, NULL);
+    if (surface != VK_NULL_HANDLE && destroy_surface)
+        destroy_surface(instance, surface, NULL);
+    if (instance != VK_NULL_HANDLE && destroy_instance)
+        destroy_instance(instance, NULL);
+    if (window != NULL)
+        ANativeWindow_release(window);
+    if (library != NULL)
+        dlclose(library);
+    (*env)->ReleaseStringUTFChars(env, driver_path, path);
+    reportf("R10 result classification: %s.\n", result_ok ? "PASS" : "INCOMPLETE");
     return (*env)->NewStringUTF(env, report_buffer);
 }
