@@ -1,49 +1,53 @@
 # R13 — GPU Readback & Numerical Texture Validation
 
 ## Base and isolation
-- Base: R12 approved branch `bringup/mate9-r12-texture-sampling`.
+- Base: validated R12 texture-sampling implementation.
 - Branch: `bringup/mate9-r13-gpu-readback`.
-- Keep R10, R11 and R12 branches/packages unchanged.
+- Package: `com.ddfilho2.mate9vulkan.surfaceprobe.r13readback`.
+- R10, R11 and R12 branches/packages remain unchanged.
 
 ## Objective
-Add an independent numerical proof that the R12 fragment shader sampled the uploaded texture and wrote the expected colors to a GPU render target. Keep the proven Android WSI presentation path as a separate visual check.
+Add an independent numerical proof that the R12 fragment shader sampled the uploaded texture and wrote expected RGBA values to a GPU render target. Keep Android WSI presentation as a separate visual/API check.
 
-## Proposed execution
-1. Reuse R12's texture image, staging upload, sampler, descriptor set, shader modules and graphics pipeline.
-2. Create an offscreen RGBA8 image with `COLOR_ATTACHMENT_BIT | TRANSFER_SRC_BIT`, compatible device memory, image view and framebuffer.
-3. Use a render pass compatible with the R12 pipeline; its final layout must be `TRANSFER_SRC_OPTIMAL`.
-4. Render the same full-screen textured quad into the offscreen image.
-5. Add explicit color-attachment-write -> transfer-read synchronization and copy the image into a host-visible readback buffer with `vkCmdCopyImageToBuffer`.
-6. Add transfer-write -> host-read synchronization, wait for completion, map the buffer and invalidate mapped memory if it is non-coherent.
-7. Compare selected pixels against the known 16x16 source texture. Account for nearest filtering, UV orientation, framebuffer coordinate origin and exact quad interpolation. Log actual RGBA values and tolerance for each sample.
-8. Keep swapchain presentation and visual confirmation as an independent check; do not claim readback PASS if any required pixel comparison fails.
+## Implementation
+1. Reuse the R12 16x16 RGBA8 texture, staging upload, sampler, descriptor set, SPIR-V shaders and graphics pipeline.
+2. Create a dedicated offscreen RGBA8 image with `COLOR_ATTACHMENT_BIT | TRANSFER_SRC_BIT`, allocate/bind compatible memory, and create its image view.
+3. Create a second render pass with the same attachment format/sample count and compatible color subpass. Its final layout is `TRANSFER_SRC_OPTIMAL`; the existing R12 graphics pipeline is used with this compatible render pass.
+4. Create a framebuffer for the offscreen image, using the same extent/viewport as the swapchain.
+5. Draw the textured quad once into the offscreen framebuffer.
+6. Copy the offscreen image to a `TRANSFER_DST` buffer with `vkCmdCopyImageToBuffer`.
+7. Add transfer-write to host-read buffer synchronization, wait for the fence, map memory, and invalidate non-coherent memory before CPU reads.
+8. Compare eight known texels: four quadrant interiors and four checker-marker texels. Coordinates are derived from source texel centers and target extent. RGBA channel tolerance is 2/255.
+9. Run the existing 1/10/100/500 Android swapchain presentation tiers after numerical readback succeeds.
 
-## Pixel checks
-- Sample interior points of red, green, blue and yellow quadrants (avoid boundaries).
-- Sample the center black/white marker at known texel centers.
-- Verify alpha and channel ordering.
-- Log coordinates, expected RGBA, actual RGBA, absolute error and pass/fail.
-- Use a small documented tolerance for UNORM conversion; no broad tolerance that could hide wrong channels or orientation.
+## Pixel expectations
+| Sample | Source texel | Expected RGBA |
+|---|---:|---|
+| Red quadrant | (2,2) | (255,0,0,255) |
+| Green quadrant | (13,2) | (0,255,0,255) |
+| Blue quadrant | (2,13) | (0,0,255,255) |
+| Yellow quadrant | (13,13) | (255,255,0,255) |
+| Marker black A | (6,6) | (0,0,0,255) |
+| Marker white A | (7,6) | (255,255,255,255) |
+| Marker white B | (6,7) | (255,255,255,255) |
+| Marker black B | (7,7) | (0,0,0,255) |
 
-## Required diagnostics
-- Format feature support for color attachment and transfer source.
-- Exact VkResult for image, memory, view, framebuffer, command, submit and map operations.
-- Selected memory type flags for offscreen image and readback buffer.
-- Non-coherent invalidate result when required.
-- Pixel comparison totals and mismatch coordinates.
-- Existing 1/10/100/500 present tiers retained, but numerical validation should run once, not once per frame.
+The expected sample coordinates intentionally avoid quadrant boundaries and use interior texel centers. The report logs target pixel coordinates, source texel, expected RGBA, actual RGBA, and per-sample PASS/FAIL.
 
 ## Acceptance criteria
-- CI builds the APK and embeds the same R12 shaders.
-- Offscreen image allocation and framebuffer creation PASS.
-- GPU draw and image-to-buffer copy complete.
-- All selected quadrant and marker samples match expected RGBA values.
+- CI compiles and packages a separate R13 APK.
+- RGBA8 format supports sampled image, color attachment, transfer source and transfer destination features.
+- Offscreen image allocation/bind, compatible render pass/framebuffer, host-visible readback buffer and memory binding PASS.
+- GPU draw and image-to-buffer copy complete; non-coherent memory is invalidated when needed.
+- All 8 samples match expected RGBA values within tolerance 2.
 - Existing 500/500 swapchain acquire/draw/submit/present remains PASS.
-- User visually confirms the quadrant image.
-- Explicitly state that this is correctness validation, not zero-copy or a game-performance benchmark.
+- User visually confirms the quadrant image on the SurfaceView.
+- Overall R13 PASS requires both numerical readback and swapchain presentation to pass.
 
-## Important implementation constraints
-- Do not assume swapchain images support `TRANSFER_SRC`; the current Mate 9 surface advertises usage `0x12`, which does not include `TRANSFER_SRC_BIT`.
-- Read back from the dedicated offscreen image instead.
-- Check render-pass/pipeline compatibility rather than assuming handles can be mixed.
-- Keep R12 unchanged and report R13 independently.
+## Constraints and interpretation
+- Do not read from swapchain images: Mate 9 surface usage does not advertise `TRANSFER_SRC_BIT`.
+- Dedicated offscreen image avoids that limitation.
+- Render pass compatibility is required because the graphics pipeline was created against the R12 swapchain render pass; attachment format/sample count and subpass color attachment topology are kept compatible, while the offscreen render pass ends in `TRANSFER_SRC_OPTIMAL`.
+- Backend presentation still copies AHardwareBuffer pixels to ANativeWindow through the CPU. This is not zero-copy.
+- This is a correctness/readback test, not a game compatibility test or FPS benchmark.
+- Any failed VkResult, unsupported format feature, memory selection failure, map/invalidate failure, or pixel mismatch must remain visible as FAIL/BLOCKED with exact diagnostics.
