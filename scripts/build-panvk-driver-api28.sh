@@ -650,8 +650,8 @@ if source.count(old_try) != 1:
     raise SystemExit("Could not locate unique kbase_dmabuf_try.")
 source = source.replace(old_try, new_try, 1)
 
-init_start = source.find("static void\\nkbase_dmabuf_init(void)".replace("\\\\n", "\\n"))
-init_end = source.find("\\nstatic bool\\nkbase_dmabuf_available(void)".replace("\\\\n", "\\n"), init_start)
+init_start = source.find("static void" + chr(10) + "kbase_dmabuf_init(void)")
+init_end = source.find(chr(10) + "static bool" + chr(10) + "kbase_dmabuf_available(void)", init_start)
 if init_start < 0 or init_end < 0:
     raise SystemExit("Could not locate kbase_dmabuf_init function.")
 init = source[init_start:init_end]
