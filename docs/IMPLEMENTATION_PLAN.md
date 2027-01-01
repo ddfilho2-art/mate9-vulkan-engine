@@ -1,3 +1,46 @@
+# R8 — integração de runtime e auditoria WSI Android (01/01/2027)
+
+## Evidência de dispositivo recebida do R7
+
+Relatório consolidado do Mate 9 MHA-AL00, Android 9 / API 28, pacote com.ddfilho2.mate9vulkan.surfaceprobe.r7stress:
+
+- PanVK ICD carregado no UID normal do APK; instância Vulkan e dispositivo gráfico criados.
+- AHardwareBuffer RGBA8 alocado, consultado, importado como memória Vulkan, vinculado a VkImage e usado em operações GPU. Os padrões GREEN, RED, BLUE, WHITE e BLACK foram conferidos pixel a pixel pelo staging Vulkan e pela leitura CPU direta.
+- Importações AHB BLOB/DMA-BUF documentadas no relatório, incluindo buffers independentes usados nos dois sentidos CPU/GPU.
+- R7 PanVK-owned DMA-BUF repeat/size stress: **12/12 ciclos aprovados**, 0 falhas e 0 bloqueios, nos tamanhos 64 KiB, 256 KiB, 1 MiB e 4 MiB.
+- O resumo automático informa 71 marcadores PASS, 0 FAIL e 0 BLOCKED. Essa contagem é auxiliar; os critérios funcionais acima são a evidência principal.
+
+Isto confirma o caminho de memória testado. Não marca por si só o gate de apresentação Android como aprovado.
+
+## Objetivo do R8
+
+O APK R8 recebe pacote próprio (com.ddfilho2.mate9vulkan.surfaceprobe.r8wsi) e preserva a possibilidade de manter o R7 instalado lado a lado.
+
+A bateria integrada mantém as verificações existentes de Kbase, PanVK, compute, renderização offscreen, AHB e Surface CPU-copy. Ao final acrescenta uma auditoria WSI independente:
+
+1. Enumerar as extensões de instância anunciadas pelo ICD PanVK importado.
+2. Verificar VK_KHR_surface e VK_KHR_android_surface.
+3. Quando ambas forem anunciadas, criar uma VkSurfaceKHR real sobre a SurfaceView do próprio APK.
+4. Consultar suporte de apresentação das filas gráficas, capacidades da superfície, formatos e modos de apresentação.
+5. Verificar VK_KHR_swapchain, criar um VkDevice com a extensão habilitada quando os pré-requisitos estiverem presentes e resolver as funções de criação, destruição, aquisição e apresentação.
+
+O R8 é uma **auditoria de capacidade**, não um teste de apresentação: não cria VkSwapchainKHR, não adquire imagens e não chama vkQueuePresentKHR. Essas operações só serão adicionadas quando o ICD demonstrar que expõe a cadeia de extensões e funções necessária.
+
+## Limitação de build que precisa ser medida
+
+O build atual do PanVK usa GRALLOC=0. O script também transforma os stubs de libhardware e libsync em funções locais que retornam ENOSYS, evitando dependências privadas não acessíveis no namespace comum de um APK. Isso é intencional para o bring-up offscreen, mas pode impedir o backend Android WSI. O R8 mede o que o ICD realmente anuncia no Mate 9, sem presumir suporte com base no fato de a SurfaceView aceitar buffers CPU-copy.
+
+## Critérios do resultado
+
+- PASS da auditoria: VkSurfaceKHR criada, fila de apresentação confirmada, capacidades/formatos/modos consultados e funções de swapchain presentes.
+- BLOCKED: falta uma extensão, superfície, fila de apresentação ou função. A saída deve nomear o requisito ausente.
+- FAIL: o ICD anuncia suporte, mas uma chamada que deveria funcionar retorna erro ou a função não é resolvida.
+- PENDING: criação real da swapchain, aquisição, renderização e apresentação de pelo menos 300 quadros, resize/recreate e sincronização.
+
+Nenhum resultado R8 será descrito como swapchain funcional sem a etapa de criação e apresentação real.
+
+---
+
 ## R7 implementation — repeated PanVK-owned DMA-BUF lifecycle stress
 
 Branch: `bringup/mate9-r7-dmabuf-stress`, based on the R6 own-export branch.
