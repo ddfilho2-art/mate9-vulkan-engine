@@ -58,6 +58,13 @@ jobs:
           echo "Android WSI patch applied:"
           git -C work/panvk diff --stat
 
+      - name: Bridge PanVK Android AHardwareBuffer entrypoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/bridge-panvk-android-ahb-entrypoint.py work/panvk
+          git -C work/panvk diff --check
+
       - name: Harden Android WSI for RGBA8/FIFO and Kbase ordering
         shell: bash
         run: |
