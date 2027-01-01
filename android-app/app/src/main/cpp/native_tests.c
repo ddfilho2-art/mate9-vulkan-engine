@@ -3061,23 +3061,44 @@ run_driver_owned_dmabuf_export_battery(
         VkPhysicalDevice physical, uint32_t queue_family,
         const char *mesa_log_path)
 {
-    const uint32_t sizes[] = {64u * 1024u, 256u * 1024u, 1024u * 1024u};
-    uint32_t passed = 0, failed = 0, blocked = 0;
+    /*
+     * R7 stress matrix: repeat complete VkDevice -> export -> GPU-write/read ->
+     * teardown cycles at four sizes. Each case owns and closes a fresh DMA-BUF
+     * FD and destroys its Vulkan objects before the next case. Total GPU traffic
+     * is bounded (~15.9 MiB of fill plus readback), with no thermal soak.
+     */
+    const uint32_t sizes[] = {
+        64u * 1024u, 256u * 1024u, 1024u * 1024u, 4u * 1024u * 1024u
+    };
+    const uint32_t repetitions = 3;
+    uint32_t passed = 0, failed = 0, blocked = 0, total = 0;
     reportf("\n============================================================\n");
-    reportf("PANVK-OWNED DMA-BUF EXPORT / KBASE own=1 BATTERY\n");
+    reportf("R7 PANVK-OWNED DMA-BUF REPEAT / SIZE STRESS BATTERY\n");
     reportf("============================================================\n");
-    reportf("This allocates memory through VkExportMemoryAllocateInfo; it is not an AHB/raw-FD import test.\n");
-    for (uint32_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-        int result = run_driver_owned_dmabuf_export_case(
-                create_device_fn, get_device_proc_addr,
-                get_external_buffer_properties, get_memory_properties,
-                physical, queue_family, mesa_log_path, sizes[i], i + 1);
-        if (result > 0) passed++;
-        else if (result == 0) blocked++;
-        else failed++;
+    reportf("Matrix: %u sizes x %u repetitions = %u independent device/allocation lifecycles.\n",
+            (uint32_t)(sizeof(sizes) / sizeof(sizes[0])), repetitions,
+            (uint32_t)(sizeof(sizes) / sizeof(sizes[0])) * repetitions);
+    reportf("Each case exports a fresh PanVK-owned DMA_BUF FD, verifies GPU fill and CPU->GPU copy, "
+            "then destroys Vulkan objects and closes the FD.\n");
+    reportf("This is a bounded same-device export/reinitialization stress test; it does not claim "
+            "cross-device import or Android WSI.\n");
+    for (uint32_t repeat = 0; repeat < repetitions; repeat++) {
+        for (uint32_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+            uint32_t case_index = repeat * (uint32_t)(sizeof(sizes) / sizeof(sizes[0])) + i + 1;
+            int result = run_driver_owned_dmabuf_export_case(
+                    create_device_fn, get_device_proc_addr,
+                    get_external_buffer_properties, get_memory_properties,
+                    physical, queue_family, mesa_log_path, sizes[i], case_index);
+            total++;
+            if (result > 0) passed++;
+            else if (result == 0) blocked++;
+            else failed++;
+        }
     }
-    reportf("PANVK-OWNED DMA-BUF BATTERY SUMMARY: %u/%u passed; %u failed; %u blocked.\n",
-            passed, (unsigned)(sizeof(sizes) / sizeof(sizes[0])), failed, blocked);
+    reportf("R7 PANVK-OWNED DMA-BUF STRESS SUMMARY: %u/%u passed; %u failed; %u blocked.\n",
+            passed, total, failed, blocked);
+    reportf("R7 acceptance: PASS only when all %u cases pass; BLOCKED cases are not counted as passes.\n",
+            total);
 }
 
 static void
