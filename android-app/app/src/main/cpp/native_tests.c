@@ -3798,7 +3798,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
                         instance, "vkGetPhysicalDeviceFormatProperties2"),
                 physicals[0]);
     } else {
-        reportf("DRM modifier query BLOCKED: VK_EXT_image_drm_format_modifier is not advertised.\\n");
+        reportf("DRM modifier query BLOCKED: VK_EXT_image_drm_format_modifier is not advertised.\n");
     }
     if (missing_usage != 0) {
         reportf("BLOCKED: allocated AHardwareBuffer omitted Vulkan-recommended usage flags.\n");
@@ -4504,7 +4504,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunPanvkTests(
         reportf("FAIL: no compute-capable queue family.\n");
         goto cleanup;
     }
-    reportf("PASS: selected compute queue family %u (flags=0x%x).\\n",
+    reportf("PASS: selected compute queue family %u (flags=0x%x).\n",
             queue_family, families[queue_family].queueFlags);
     VkBool32 graphics_queue_supported =
             (families[queue_family].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
@@ -6720,7 +6720,7 @@ r10_cleanup:
     if (device != VK_NULL_HANDLE && device_wait_idle != NULL) {
         VkResult idle_result = device_wait_idle(device);
         if (idle_result != VK_SUCCESS)
-            reportf("WARN: vkDeviceWaitIdle during cleanup returned %s (%d).\\n",
+            reportf("WARN: vkDeviceWaitIdle during cleanup returned %s (%d).\n",
                     vk_result_name(idle_result), idle_result);
     }
     if (submit_fence != VK_NULL_HANDLE && destroy_fence)
@@ -7951,11 +7951,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties =
         (PFN_vkGetPhysicalDeviceMemoryProperties)gipa(instance, "vkGetPhysicalDeviceMemoryProperties");
     if (get_memory_properties == NULL) {
-        reportf("FAIL: vkGetPhysicalDeviceMemoryProperties entrypoint missing.\\n");
+        reportf("FAIL: vkGetPhysicalDeviceMemoryProperties entrypoint missing.\n");
         goto r12_cleanup;
     }
     get_memory_properties(physical, &memory_properties);
-    reportf("PASS: queried %u Vulkan memory types for texture/staging allocation.\\n", memory_properties.memoryTypeCount);
+    reportf("PASS: queried %u Vulkan memory types for texture/staging allocation.\n", memory_properties.memoryTypeCount);
 
     uint32_t family_count = 0;
     get_queue_families(physical, &family_count, NULL);
@@ -8386,12 +8386,12 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     PFN_vkGetPhysicalDeviceFormatProperties get_format_properties =
         (PFN_vkGetPhysicalDeviceFormatProperties)gipa(instance, "vkGetPhysicalDeviceFormatProperties");
     if (get_format_properties == NULL) {
-        reportf("FAIL: vkGetPhysicalDeviceFormatProperties missing for R12 texture.\\n");
+        reportf("FAIL: vkGetPhysicalDeviceFormatProperties missing for R12 texture.\n");
         goto r12_cleanup;
     }
     get_format_properties(physical, VK_FORMAT_R8G8B8A8_UNORM, &texture_format_properties);
     if (!(texture_format_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
-        reportf("BLOCKED: R8G8B8A8_UNORM optimal tiling does not support sampled images (features=0x%x).\\n",
+        reportf("BLOCKED: R8G8B8A8_UNORM optimal tiling does not support sampled images (features=0x%x).\n",
                 texture_format_properties.optimalTilingFeatures);
         goto r12_cleanup;
     }
@@ -8426,7 +8426,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = create_image(device, &texture_image_info, NULL, &texture_image);
     if (vr != VK_SUCCESS || texture_image == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 vkCreateImage: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkCreateImage: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkMemoryRequirements texture_requirements;
@@ -8443,7 +8443,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
             if (texture_requirements.memoryTypeBits & (1u << i)) { texture_memory_type = i; break; }
     }
     if (texture_memory_type == UINT32_MAX) {
-        reportf("BLOCKED: no compatible memory type for R12 optimal texture image (bits=0x%x).\\n",
+        reportf("BLOCKED: no compatible memory type for R12 optimal texture image (bits=0x%x).\n",
                 texture_requirements.memoryTypeBits);
         goto r12_cleanup;
     }
@@ -8454,15 +8454,15 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = allocate_memory(device, &texture_alloc, NULL, &texture_memory);
     if (vr != VK_SUCCESS || texture_memory == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 texture vkAllocateMemory: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 texture vkAllocateMemory: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     vr = bind_image_memory(device, texture_image, texture_memory, 0);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 vkBindImageMemory: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkBindImageMemory: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
-    reportf("PASS: R12 16x16 RGBA8 optimal sampled image allocated and bound (memoryType=%u).\\n",
+    reportf("PASS: R12 16x16 RGBA8 optimal sampled image allocated and bound (memoryType=%u).\n",
             texture_memory_type);
 
     VkBufferCreateInfo staging_info = {
@@ -8473,7 +8473,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = create_buffer(device, &staging_info, NULL, &staging_buffer);
     if (vr != VK_SUCCESS || staging_buffer == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 staging vkCreateBuffer: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 staging vkCreateBuffer: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkMemoryRequirements staging_requirements;
@@ -8496,7 +8496,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
             }
     }
     if (staging_memory_type == UINT32_MAX) {
-        reportf("BLOCKED: no HOST_VISIBLE memory type for R12 staging buffer (bits=0x%x).\\n",
+        reportf("BLOCKED: no HOST_VISIBLE memory type for R12 staging buffer (bits=0x%x).\n",
                 staging_requirements.memoryTypeBits);
         goto r12_cleanup;
     }
@@ -8507,18 +8507,18 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = allocate_memory(device, &staging_alloc, NULL, &staging_memory);
     if (vr != VK_SUCCESS || staging_memory == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 staging vkAllocateMemory: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 staging vkAllocateMemory: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     vr = bind_buffer_memory(device, staging_buffer, staging_memory, 0);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 vkBindBufferMemory: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkBindBufferMemory: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     void *staging_map = NULL;
     vr = map_memory(device, staging_memory, 0, VK_WHOLE_SIZE, 0, &staging_map);
     if (vr != VK_SUCCESS || staging_map == NULL) {
-        reportf("FAIL: R12 vkMapMemory staging: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkMapMemory staging: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     memcpy(staging_map, texture_pixels, sizeof(texture_pixels));
@@ -8532,12 +8532,12 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
         vr = flush_mapped_memory_ranges(device, 1, &flush_range);
         if (vr != VK_SUCCESS) {
             unmap_memory(device, staging_memory);
-            reportf("FAIL: R12 vkFlushMappedMemoryRanges: %s (%d).\\n", vk_result_name(vr), vr);
+            reportf("FAIL: R12 vkFlushMappedMemoryRanges: %s (%d).\n", vk_result_name(vr), vr);
             goto r12_cleanup;
         }
     }
     unmap_memory(device, staging_memory);
-    reportf("PASS: R12 staging buffer filled with four quadrants and central checker marker (coherent=%d).\\n",
+    reportf("PASS: R12 staging buffer filled with four quadrants and central checker marker (coherent=%d).\n",
             staging_coherent);
 
     VkImageViewCreateInfo texture_view_info = {
@@ -8553,7 +8553,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = create_image_view(device, &texture_view_info, NULL, &texture_view);
     if (vr != VK_SUCCESS || texture_view == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 texture vkCreateImageView: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 texture vkCreateImageView: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkSamplerCreateInfo sampler_info = {
@@ -8571,7 +8571,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = create_sampler(device, &sampler_info, NULL, &texture_sampler);
     if (vr != VK_SUCCESS || texture_sampler == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 vkCreateSampler: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkCreateSampler: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkDescriptorSetLayoutBinding texture_binding = {
@@ -8587,7 +8587,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = create_descriptor_set_layout(device, &descriptor_layout_info, NULL, &descriptor_set_layout);
     if (vr != VK_SUCCESS || descriptor_set_layout == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 vkCreateDescriptorSetLayout: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkCreateDescriptorSetLayout: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkDescriptorPoolSize descriptor_size = {
@@ -8599,7 +8599,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = create_descriptor_pool(device, &descriptor_pool_info, NULL, &descriptor_pool);
     if (vr != VK_SUCCESS || descriptor_pool == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 vkCreateDescriptorPool: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkCreateDescriptorPool: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkDescriptorSetAllocateInfo descriptor_alloc_info = {
@@ -8610,7 +8610,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = allocate_descriptor_sets(device, &descriptor_alloc_info, &descriptor_set);
     if (vr != VK_SUCCESS || descriptor_set == VK_NULL_HANDLE) {
-        reportf("FAIL: R12 vkAllocateDescriptorSets: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 vkAllocateDescriptorSets: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkDescriptorImageInfo descriptor_image_info = {
@@ -8628,7 +8628,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
         .pImageInfo = &descriptor_image_info
     };
     update_descriptor_sets(device, 1, &descriptor_write, 0, NULL);
-    reportf("PASS: R12 image view, nearest sampler and combined-image-sampler descriptor set created/updated.\\n");
+    reportf("PASS: R12 image view, nearest sampler and combined-image-sampler descriptor set created/updated.\n");
 
     VkShaderModuleCreateInfo vertex_shader_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -8801,7 +8801,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = begin_command_buffer(command_buffer, &upload_begin);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 begin staging upload command buffer: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 begin staging upload command buffer: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkImageMemoryBarrier to_transfer = {
@@ -8844,7 +8844,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
                          0, NULL, 0, NULL, 1, &to_sample);
     vr = end_command_buffer(command_buffer);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 end staging upload command buffer: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 end staging upload command buffer: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     VkSubmitInfo upload_submit = {
@@ -8854,25 +8854,25 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTexture(
     };
     vr = queue_submit(queue, 1, &upload_submit, submit_fence);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 staging upload vkQueueSubmit: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 staging upload vkQueueSubmit: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     vr = wait_for_fences(device, 1, &submit_fence, VK_TRUE, 10000000000ULL);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 staging upload fence wait: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 staging upload fence wait: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     vr = queue_wait_idle(queue);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 queue idle after texture upload: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 queue idle after texture upload: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
     vr = reset_fences(device, 1, &submit_fence);
     if (vr != VK_SUCCESS) {
-        reportf("FAIL: R12 reset fence after texture upload: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R12 reset fence after texture upload: %s (%d).\n", vk_result_name(vr), vr);
         goto r12_cleanup;
     }
-    reportf("PASS: R12 staging buffer copied into VkImage; layout transitioned UNDEFINED -> TRANSFER_DST -> SHADER_READ_ONLY; upload fence completed.\\n");
+    reportf("PASS: R12 staging buffer copied into VkImage; layout transitioned UNDEFINED -> TRANSFER_DST -> SHADER_READ_ONLY; upload fence completed.\n");
 
     const uint32_t stages[] = { 1, 10, 100, 500 };
     uint32_t previous_target = 0;
