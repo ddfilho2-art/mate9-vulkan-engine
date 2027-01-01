@@ -915,8 +915,8 @@ public final class MainActivity extends Activity {
 
         final Surface surface = current;
         nativeTestsRunning = true;
-        if (statusView != null) statusView.setText("Status: R12 criando pipeline gráfica e desenhando na swapchain...");
-        Toast.makeText(this, "R12: shaders + VkPipeline + vkCmdDraw + apresentação (até 500 quadros).",
+        if (statusView != null) statusView.setText("Status: R12 enviando textura, criando sampler/descriptors e desenhando o quad...");
+        Toast.makeText(this, "R12: upload de textura + sampler + descriptor set + amostragem no shader (até 500 quadros).",
                 Toast.LENGTH_LONG).show();
         new Thread(() -> {
             String result;
@@ -931,11 +931,11 @@ public final class MainActivity extends Activity {
             final String finalResult = result;
             runOnUiThread(() -> {
                 appendReport("\n\n============================================================\n");
-                appendReport("R12 ANDROID VULKAN SWAPCHAIN GRAPHICS PIPELINE TEST\n");
+                appendReport("R12 ANDROID VULKAN TEXTURE SAMPLING TEST\n");
                 appendReport("============================================================\n");
                 appendReport(finalResult);
                 nativeTestsRunning = false;
-                if (statusView != null) statusView.setText("Status: R12 concluído; confira shaders, pipeline, vkCmdDraw e present.");
+                if (statusView != null) statusView.setText("Status: R12 concluído; confira upload, layout, sampler, descriptor, draw e present.");
                 Toast.makeText(this, "R12 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
             });
         }, "mate9-r12-texture-sampling").start();
