@@ -937,7 +937,13 @@ public final class MainActivity extends Activity {
                 appendReport("============================================================\n");
                 appendReport(finalResult);
                 nativeTestsRunning = false;
-                if (statusView != null) statusView.setText("S    private void runAndroidWsiTextureReadbackTest() {
+                if (statusView != null) statusView.setText("Status: R12 concluído; confira upload, layout, sampler, descriptor, draw e present.");
+                Toast.makeText(this, "R12 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-r12-texture-sampling").start();
+    }
+
+    private void runAndroidWsiTextureReadbackTest() {
         if (nativeTestsRunning) {
             Toast.makeText(this, "Já existe um teste nativo em execução.", Toast.LENGTH_LONG).show();
             return;
@@ -979,12 +985,6 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "R13 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
             });
         }, "mate9-r13-texture-sampling").start();
-    }
-
-tatus: R12 concluído; confira upload, layout, sampler, descriptor, draw e present.");
-                Toast.makeText(this, "R12 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
-            });
-        }, "mate9-r12-texture-sampling").start();
     }
 
     private void runAndroidWsiAudit() {
