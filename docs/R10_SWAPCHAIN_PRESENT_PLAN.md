@@ -89,3 +89,29 @@ Atenção: retorno SUCCESS de `vkQueuePresentKHR` comprova aceitação da opera�
 ## Limite desta fase
 
 O backend R9 usa sincronização conservadora e cópia CPU do AHardwareBuffer para ANativeWindow. Não medir FPS como resultado de desempenho, não alegar zero-copy e não otimizar antes de demonstrar correção. O caminho de apresentação nativo/zero-copy será uma fase posterior.
+
+
+## Implementação inicial no APK R10
+
+O primeiro caminho implementado no APK é uma apresentação serial e conservadora, adequada ao backend experimental do R9:
+
+1. Recarrega o ICD PanVK privado e cria a instância com as duas extensões WSI Android.
+2. Cria uma nova VkSurfaceKHR para a SurfaceView.
+3. Consulta capacidades, formatos, FIFO e família de fila; seleciona apenas parâmetros anunciados.
+4. Cria o dispositivo lógico com VK_KHR_swapchain.
+5. Cria VkSwapchainKHR e enumera os handles das imagens.
+6. Adquire uma imagem, grava uma transição para TRANSFER_DST_OPTIMAL, limpa a imagem com uma cor RGBA e transiciona para PRESENT_SRC_KHR.
+7. Submete o command buffer, espera um fence com timeout finito e chama vkQueuePresentKHR.
+8. Aguarda a fila ociosa antes de reutilizar o command buffer/fence e a imagem; repete os níveis cumulativos 1, 10, 100 e 500.
+
+### Sincronização deliberadamente conservadora
+
+O R9 Android AHB WSI backend usa um caminho síncrono de cópia CPU para ANativeWindow e chama DeviceWaitIdle no callback de apresentação. Além disso, a implementação Mesa WSI pode sinalizar semáforos de aquisição por meio de tipos de sincronização suportados pelo dispositivo. Até confirmar esse contrato específico no PanVK/Kbase do Mate 9, o primeiro teste passa VK_NULL_HANDLE para o semáforo/fence de aquisição e não usa semáforos de espera na apresentação. A submissão GPU é aguardada explicitamente por fence, antes de vkQueuePresentKHR, e a fila é aguardada ociosa antes da próxima iteração.
+
+Isso é permitido pela API Vulkan quando os parâmetros de sincronização são opcionais, e evita bloquear a fila por um semáforo de aquisição que o backend experimental talvez ainda não sinalize. Não é a configuração de sincronização de alto desempenho. Depois da primeira apresentação estável, podemos fazer uma rodada separada para semáforos e sincronização assíncrona.
+
+### Critério de evidência
+
+O relatório separa aquisição, submissão, chamada de present e resultados SUCCESS/SUBOPTIMAL. Um vkQueuePresentKHR bem-sucedido comprova aceitação pelo caminho WSI, não confirma por si só a varredura física do painel. O teste alterna vermelho, verde, azul, branco e preto em tela cheia para inspeção visual.
+
+O APK usa o application ID isolado com.ddfilho2.mate9vulkan.surfaceprobe.r10present, preservando a instalação R8 como referência.
