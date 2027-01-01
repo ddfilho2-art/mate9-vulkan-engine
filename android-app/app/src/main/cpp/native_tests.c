@@ -6045,6 +6045,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
     PFN_vkDestroyCommandPool destroy_command_pool = NULL;
     PFN_vkDestroySemaphore destroy_semaphore = NULL;
     PFN_vkDestroyFence destroy_fence = NULL;
+    PFN_vkDeviceWaitIdle device_wait_idle = NULL;
     VkImage images[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
     VkImageLayout image_layouts[4] = {
         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -6426,7 +6427,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiPresent(
     PFN_vkWaitForFences wait_for_fences = (PFN_vkWaitForFences)gdpa(device, "vkWaitForFences");
     PFN_vkResetFences reset_fences = (PFN_vkResetFences)gdpa(device, "vkResetFences");
     PFN_vkQueueWaitIdle queue_wait_idle = (PFN_vkQueueWaitIdle)gdpa(device, "vkQueueWaitIdle");
-    PFN_vkDeviceWaitIdle device_wait_idle = (PFN_vkDeviceWaitIdle)gdpa(device, "vkDeviceWaitIdle");
+    device_wait_idle = (PFN_vkDeviceWaitIdle)gdpa(device, "vkDeviceWaitIdle");
     PFN_vkCreateSemaphore create_semaphore = (PFN_vkCreateSemaphore)gdpa(device, "vkCreateSemaphore");
     destroy_semaphore = (PFN_vkDestroySemaphore)gdpa(device, "vkDestroySemaphore");
     PFN_vkCreateFence create_fence = (PFN_vkCreateFence)gdpa(device, "vkCreateFence");
