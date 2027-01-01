@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private static native String nativeRunAndroidWsiPresent(String driverPath, Surface surface, int requestedFrames);
     private static native String nativeRunAndroidWsiGraphics(String driverPath, Surface surface, int requestedFrames);
     private static native String nativeRunAndroidWsiTexture(String driverPath, Surface surface, int requestedFrames);
+    private static native String nativeRunAndroidWsiTextureReadback(String driverPath, Surface surface, int requestedFrames);
 
     static {
         System.loadLibrary("mate9vk");
@@ -160,6 +161,7 @@ public final class MainActivity extends Activity {
         addButton(pageContent, "R10: swapchain Vulkan — apresentar 1 / 10 / 100 / 500 quadros", v -> runAndroidWsiPresentTest());
         addButton(pageContent, "R11: pipeline gráfica Vulkan — desenhar triângulo (1 / 10 / 100 / 500)", v -> runAndroidWsiGraphicsTest());
         addButton(pageContent, "R12: textura Vulkan — upload + sampler + quad (1 / 10 / 100 / 500)", v -> runAndroidWsiTextureTest());
+        addButton(pageContent, "R13: GPU readback — validar pixels RGBA + textura (1 / 10 / 100 / 500)", v -> runAndroidWsiTextureReadbackTest());
         addButton(pageContent, "TESTE R7: DMA-BUF próprio — 12 ciclos / 4 tamanhos", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
         addButton(pageContent, "Salvar resumo curto (TXT)", v -> saveSummaryReport());
@@ -935,7 +937,51 @@ public final class MainActivity extends Activity {
                 appendReport("============================================================\n");
                 appendReport(finalResult);
                 nativeTestsRunning = false;
-                if (statusView != null) statusView.setText("Status: R12 concluído; confira upload, layout, sampler, descriptor, draw e present.");
+                if (statusView != null) statusView.setText("S    private void runAndroidWsiTextureReadbackTest() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "Já existe um teste nativo em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        File driver = getImportedDriverFile();
+        if (!driver.isFile()) {
+            Toast.makeText(this, "Importe o driver PanVK R9 antes do teste R13.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Surface current = surfacePreview == null ? null : surfacePreview.getHolder().getSurface();
+        if (!surfaceAvailable || current == null || !current.isValid()) {
+            Toast.makeText(this, "Mantenha o aplicativo em primeiro plano até a SurfaceView ficar pronta.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        final Surface surface = current;
+        nativeTestsRunning = true;
+        if (statusView != null) statusView.setText("Status: R13 enviando textura, criando sampler/descriptors e desenhando o quad...");
+        Toast.makeText(this, "R13: upload de textura + sampler + descriptor set + amostragem no shader + leitura numérica da GPU (até 500 quadros).",
+                Toast.LENGTH_LONG).show();
+        new Thread(() -> {
+            String result;
+            try {
+                result = nativeRunAndroidWsiTextureReadback(driver.getAbsolutePath(), surface, 500);
+                result += "\nJava Surface valid after R13: " + surface.isValid() + "\n";
+                result += "SurfaceView lifecycle: available=" + surfaceAvailable
+                        + "; size=" + surfaceWidth + "x" + surfaceHeight + "\n";
+            } catch (Throwable error) {
+                result = "FAIL: R13 Android Vulkan texture JNI: " + describe(error) + "\n";
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                appendReport("\n\n============================================================\n");
+                appendReport("R13 ANDROID VULKAN TEXTURE SAMPLING TEST\n");
+                appendReport("============================================================\n");
+                appendReport(finalResult);
+                nativeTestsRunning = false;
+                if (statusView != null) statusView.setText("Status: R13 concluído; confira readback numérico, pixels RGBA e apresentação.");
+                Toast.makeText(this, "R13 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-r13-texture-sampling").start();
+    }
+
+tatus: R12 concluído; confira upload, layout, sampler, descriptor, draw e present.");
                 Toast.makeText(this, "R12 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
             });
         }, "mate9-r12-texture-sampling").start();
