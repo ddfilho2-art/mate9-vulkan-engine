@@ -69,3 +69,16 @@ The report must not turn BLOCKED, SKIP or PENDING into PASS. It is saved as a TX
 - No thermal soak or long-running performance test runs automatically.
 - The driver is loaded only in the app's own process.
 - A failure must not alter or disable the original Huawei graphics stack.
+
+
+## R7 — PanVK-owned DMA-BUF repeat / size stress
+
+The R7 APK preserves all R6 checks and expands the own-export battery into a bounded lifecycle matrix:
+
+- Four allocation sizes: 64 KiB, 256 KiB, 1 MiB and 4 MiB.
+- Three repetitions per size, in a fixed order: 12 independent Vulkan device/allocation/export/test/teardown cycles.
+- Every case requests `VkExportMemoryAllocateInfo(DMA_BUF)`, obtains a fresh FD with `vkGetMemoryFdKHR`, binds the PanVK-owned buffer, verifies GPU fill through an ordinary Vulkan staging buffer, and verifies CPU write → GPU copy → staging readback when the selected exportable memory is host-visible.
+- Every case destroys its Vulkan resources and closes its exported FD before the next case. The workload is bounded and is not a thermal soak.
+- Acceptance requires 12/12 PASS. BLOCKED and SKIP are not silently promoted to PASS.
+
+This round measures repeatability of the already-proven same-device own-allocation path and catches failures that appear only after repeated device/FD allocation and teardown. It does **not** claim cross-device DMA-BUF import, Android gralloc integration, or Vulkan WSI; those remain separate gates.
