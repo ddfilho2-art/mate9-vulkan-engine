@@ -5,6 +5,8 @@ on:
     branches: ["main", "bringup/**"]
     paths:
       - "scripts/build-panvk-driver-api28.sh"
+      - "scripts/harden-panvk-android-wsi.py"
+      - "scripts/bridge-panvk-android-ahb-entrypoint.py"
       - "patches/panvk/**"
       - "sources.lock.json"
       - ".github/workflows/build-panvk-driver-api28.yml"
