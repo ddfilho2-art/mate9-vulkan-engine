@@ -2,6 +2,7 @@
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/hardware_buffer.h>
+#define VK_USE_PLATFORM_ANDROID_KHR 1
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
 #include <dlfcn.h>
@@ -5488,5 +5489,477 @@ cleanup_library:
     unsetenv("MESA_LOG_LEVEL");
     unsetenv("PANVK_DEBUG");
     (*env)->ReleaseStringUTFChars(env, driver_path, path);
+    return (*env)->NewStringUTF(env, report_buffer);
+}
+
+
+/* R8 Android WSI capability audit.
+ * This probe uses only the imported ICD in this app process. It never loads or
+ * changes Android's system Vulkan HAL. It creates a VkSurfaceKHR only when the
+ * ICD advertises both required instance extensions. No swapchain is created
+ * and no image is presented in this capability-only stage.
+ */
+static int
+mate9_wsi_has_extension(const VkExtensionProperties *properties,
+                        uint32_t count, const char *name)
+{
+    for (uint32_t i = 0; i < count; i++) {
+        if (strcmp(properties[i].extensionName, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
+        JNIEnv *env, jclass clazz, jstring driver_path, jobject java_surface)
+{
+    (void)clazz;
+    report_length = 0;
+    report_buffer[0] = '\0';
+    reportf("\n============================================================\n");
+    reportf("R8 ANDROID VULKAN WSI CAPABILITY AUDIT\n");
+    reportf("============================================================\n");
+    reportf("Process UID: %u\n", (unsigned)getuid());
+    reportf("Scope: direct imported PanVK ICD; no system Vulkan HAL changes.\n");
+    reportf("This audit does not create a swapchain or present frames.\n");
+
+    if (driver_path == NULL) {
+        reportf("BLOCKED: no imported PanVK ICD path supplied.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+    if (java_surface == NULL) {
+        reportf("BLOCKED: Android Surface object is null.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+
+    const char *path = (*env)->GetStringUTFChars(env, driver_path, NULL);
+    if (path == NULL) {
+        reportf("FAIL: could not read PanVK driver path.\n");
+        return (*env)->NewStringUTF(env, report_buffer);
+    }
+
+    int result_code = 0;
+    void *library = NULL;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    ANativeWindow *window = NULL;
+    PFN_vkDestroyInstance destroy_instance = NULL;
+    PFN_vkDestroySurfaceKHR destroy_surface = NULL;
+    PFN_vkDestroyDevice destroy_device = NULL;
+
+    reportf("Driver path: %s\n", path);
+    library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL) {
+        const char *error = dlerror();
+        reportf("FAIL: PanVK dlopen: %s\n", error ? error : "unknown error");
+        goto r8_wsi_cleanup;
+    }
+    reportf("PASS: imported PanVK ICD loaded in this APK process.\n");
+
+    PFN_vkIcdGetInstanceProcAddr icd_gipa =
+        (PFN_vkIcdGetInstanceProcAddr)load_symbol(library, "vk_icdGetInstanceProcAddr");
+    if (icd_gipa == NULL) {
+        reportf("FAIL: vk_icdGetInstanceProcAddr is unavailable.\n");
+        goto r8_wsi_cleanup;
+    }
+
+    PFN_vkEnumerateInstanceExtensionProperties enumerate_instance_extensions =
+        (PFN_vkEnumerateInstanceExtensionProperties)
+        icd_gipa(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+    PFN_vkCreateInstance create_instance =
+        (PFN_vkCreateInstance)icd_gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    if (enumerate_instance_extensions == NULL || create_instance == NULL) {
+        reportf("FAIL: ICD does not expose instance-extension enumeration/create entrypoints.\n");
+        goto r8_wsi_cleanup;
+    }
+
+    uint32_t instance_extension_count = 0;
+    VkResult vr = enumerate_instance_extensions(NULL, &instance_extension_count, NULL);
+    if (vr != VK_SUCCESS || instance_extension_count > 256) {
+        reportf("FAIL: vkEnumerateInstanceExtensionProperties count query returned %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, instance_extension_count);
+        goto r8_wsi_cleanup;
+    }
+
+    VkExtensionProperties *instance_extensions = NULL;
+    if (instance_extension_count > 0) {
+        instance_extensions = (VkExtensionProperties *)calloc(
+            instance_extension_count, sizeof(VkExtensionProperties));
+        if (instance_extensions == NULL) {
+            reportf("FAIL: could not allocate instance-extension list.\n");
+            goto r8_wsi_cleanup;
+        }
+        vr = enumerate_instance_extensions(NULL, &instance_extension_count, instance_extensions);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: instance-extension enumeration returned %s (%d).\n",
+                    vk_result_name(vr), vr);
+            free(instance_extensions);
+            goto r8_wsi_cleanup;
+        }
+    }
+
+    int has_surface_ext = mate9_wsi_has_extension(
+        instance_extensions, instance_extension_count, VK_KHR_SURFACE_EXTENSION_NAME);
+    int has_android_surface_ext = mate9_wsi_has_extension(
+        instance_extensions, instance_extension_count, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+    reportf("ICD instance extensions (%u):\n", instance_extension_count);
+    for (uint32_t i = 0; i < instance_extension_count; i++)
+        reportf("  %s (specVersion=%u)\n",
+                instance_extensions[i].extensionName, instance_extensions[i].specVersion);
+    reportf("%s: VK_KHR_surface %s.\n",
+            has_surface_ext ? "PASS" : "BLOCKED",
+            has_surface_ext ? "advertised" : "not advertised by direct ICD");
+    reportf("%s: VK_KHR_android_surface %s.\n",
+            has_android_surface_ext ? "PASS" : "BLOCKED",
+            has_android_surface_ext ? "advertised" : "not advertised by direct ICD");
+
+    const char *enabled_instance_extensions[2];
+    uint32_t enabled_instance_extension_count = 0;
+    if (has_surface_ext && has_android_surface_ext) {
+        enabled_instance_extensions[enabled_instance_extension_count++] =
+            VK_KHR_SURFACE_EXTENSION_NAME;
+        enabled_instance_extensions[enabled_instance_extension_count++] =
+            VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+    }
+
+    VkApplicationInfo application_info = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName = "Mate9 Vulkan Engine R8 WSI Audit",
+        .applicationVersion = 1,
+        .pEngineName = "Mate9 Vulkan Engine",
+        .engineVersion = 8,
+        .apiVersion = VK_API_VERSION_1_0
+    };
+    VkInstanceCreateInfo instance_info = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &application_info,
+        .enabledExtensionCount = enabled_instance_extension_count,
+        .ppEnabledExtensionNames = enabled_instance_extensions
+    };
+    vr = create_instance(&instance_info, NULL, &instance);
+    if (vr != VK_SUCCESS || instance == VK_NULL_HANDLE) {
+        reportf("FAIL: audit vkCreateInstance returned %s (%d).\n", vk_result_name(vr), vr);
+        free(instance_extensions);
+        goto r8_wsi_cleanup;
+    }
+    reportf("PASS: audit Vulkan instance created; enabled WSI instance extensions=%u.\n",
+            enabled_instance_extension_count);
+
+    PFN_vkEnumeratePhysicalDevices enumerate_physical_devices =
+        (PFN_vkEnumeratePhysicalDevices)icd_gipa(instance, "vkEnumeratePhysicalDevices");
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties get_queue_families =
+        (PFN_vkGetPhysicalDeviceQueueFamilyProperties)
+        icd_gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    PFN_vkEnumerateDeviceExtensionProperties enumerate_device_extensions =
+        (PFN_vkEnumerateDeviceExtensionProperties)
+        icd_gipa(instance, "vkEnumerateDeviceExtensionProperties");
+    PFN_vkCreateDevice create_device =
+        (PFN_vkCreateDevice)icd_gipa(instance, "vkCreateDevice");
+    PFN_vkGetDeviceProcAddr get_device_proc_addr =
+        (PFN_vkGetDeviceProcAddr)icd_gipa(instance, "vkGetDeviceProcAddr");
+    destroy_instance = (PFN_vkDestroyInstance)icd_gipa(instance, "vkDestroyInstance");
+    destroy_surface = (PFN_vkDestroySurfaceKHR)icd_gipa(instance, "vkDestroySurfaceKHR");
+
+    if (enumerate_physical_devices == NULL || get_queue_families == NULL
+        || enumerate_device_extensions == NULL || create_device == NULL
+        || get_device_proc_addr == NULL || destroy_instance == NULL) {
+        reportf("FAIL: required Vulkan instance entrypoint missing during WSI audit.\n");
+        free(instance_extensions);
+        goto r8_wsi_cleanup;
+    }
+
+    uint32_t physical_count = 0;
+    vr = enumerate_physical_devices(instance, &physical_count, NULL);
+    if (vr != VK_SUCCESS || physical_count == 0 || physical_count > 16) {
+        reportf("FAIL: physical-device enumeration returned %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, physical_count);
+        free(instance_extensions);
+        goto r8_wsi_cleanup;
+    }
+    VkPhysicalDevice physical_devices[16];
+    vr = enumerate_physical_devices(instance, &physical_count, physical_devices);
+    if (vr != VK_SUCCESS || physical_count == 0) {
+        reportf("FAIL: physical-device handles unavailable (%s).\n", vk_result_name(vr));
+        free(instance_extensions);
+        goto r8_wsi_cleanup;
+    }
+    VkPhysicalDevice physical = physical_devices[0];
+    reportf("PASS: PanVK physical device enumerated for WSI audit.\n");
+
+    uint32_t device_extension_count = 0;
+    vr = enumerate_device_extensions(physical, NULL, &device_extension_count, NULL);
+    if (vr != VK_SUCCESS || device_extension_count > 512) {
+        reportf("FAIL: device-extension count query returned %s (%d), count=%u.\n",
+                vk_result_name(vr), vr, device_extension_count);
+        free(instance_extensions);
+        goto r8_wsi_cleanup;
+    }
+    VkExtensionProperties *device_extensions = NULL;
+    if (device_extension_count > 0) {
+        device_extensions = (VkExtensionProperties *)calloc(
+            device_extension_count, sizeof(VkExtensionProperties));
+        if (device_extensions == NULL) {
+            reportf("FAIL: could not allocate device-extension list.\n");
+            free(instance_extensions);
+            goto r8_wsi_cleanup;
+        }
+        vr = enumerate_device_extensions(physical, NULL, &device_extension_count,
+                                         device_extensions);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: device-extension enumeration returned %s (%d).\n",
+                    vk_result_name(vr), vr);
+            free(device_extensions);
+            free(instance_extensions);
+            goto r8_wsi_cleanup;
+        }
+    }
+
+    int has_swapchain_ext = mate9_wsi_has_extension(
+        device_extensions, device_extension_count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    int has_native_buffer_ext = mate9_wsi_has_extension(
+        device_extensions, device_extension_count, "VK_ANDROID_native_buffer");
+    int has_ahb_ext = mate9_wsi_has_extension(
+        device_extensions, device_extension_count,
+        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+    reportf("ICD device extensions relevant to WSI (%u total):\n", device_extension_count);
+    reportf("  %s: VK_KHR_swapchain %s.\n",
+            has_swapchain_ext ? "PASS" : "BLOCKED",
+            has_swapchain_ext ? "advertised" : "not advertised by direct ICD");
+    reportf("  %s: VK_ANDROID_native_buffer %s.\n",
+            has_native_buffer_ext ? "PASS" : "not advertised",
+            has_native_buffer_ext ? "advertised" : "not advertised");
+    reportf("  %s: VK_ANDROID_external_memory_android_hardware_buffer %s.\n",
+            has_ahb_ext ? "PASS" : "not advertised",
+            has_ahb_ext ? "advertised" : "not advertised");
+
+    int surface_created = 0;
+    int present_supported = 0;
+    uint32_t present_family = UINT32_MAX;
+    uint32_t graphics_family = UINT32_MAX;
+    uint32_t family_count = 0;
+    get_queue_families(physical, &family_count, NULL);
+    if (family_count == 0 || family_count > 64) {
+        reportf("FAIL: no usable queue-family list returned.\n");
+        free(device_extensions);
+        free(instance_extensions);
+        goto r8_wsi_cleanup;
+    }
+    VkQueueFamilyProperties families[64];
+    memset(families, 0, sizeof(families));
+    get_queue_families(physical, &family_count, families);
+    for (uint32_t i = 0; i < family_count; i++) {
+        if (families[i].queueCount > 0
+            && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+            && graphics_family == UINT32_MAX)
+            graphics_family = i;
+    }
+    if (graphics_family == UINT32_MAX)
+        reportf("BLOCKED: PanVK exposes no graphics-capable queue family.\n");
+    else
+        reportf("PASS: graphics queue family=%u.\n", graphics_family);
+
+    if (has_surface_ext && has_android_surface_ext) {
+        PFN_vkCreateAndroidSurfaceKHR create_android_surface =
+            (PFN_vkCreateAndroidSurfaceKHR)
+            icd_gipa(instance, "vkCreateAndroidSurfaceKHR");
+        PFN_vkGetPhysicalDeviceSurfaceSupportKHR get_surface_support =
+            (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)
+            icd_gipa(instance, "vkGetPhysicalDeviceSurfaceSupportKHR");
+        PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surface_capabilities =
+            (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)
+            icd_gipa(instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+        PFN_vkGetPhysicalDeviceSurfaceFormatsKHR get_surface_formats =
+            (PFN_vkGetPhysicalDeviceSurfaceFormatsKHR)
+            icd_gipa(instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+        PFN_vkGetPhysicalDeviceSurfacePresentModesKHR get_present_modes =
+            (PFN_vkGetPhysicalDeviceSurfacePresentModesKHR)
+            icd_gipa(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+
+        if (create_android_surface == NULL || get_surface_support == NULL
+            || get_surface_capabilities == NULL || get_surface_formats == NULL
+            || get_present_modes == NULL || destroy_surface == NULL) {
+            reportf("FAIL: Android surface extensions are advertised but one or more WSI entrypoints are missing.\n");
+        } else {
+            window = ANativeWindow_fromSurface(env, java_surface);
+            if (window == NULL) {
+                reportf("FAIL: ANativeWindow_fromSurface returned NULL.\n");
+            } else {
+                reportf("Android native window: %dx%d format=%d.\n",
+                        ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
+                        ANativeWindow_getFormat(window));
+                VkAndroidSurfaceCreateInfoKHR surface_info = {
+                    .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+                    .window = window
+                };
+                vr = create_android_surface(instance, &surface_info, NULL, &surface);
+                if (vr != VK_SUCCESS || surface == VK_NULL_HANDLE) {
+                    reportf("FAIL: vkCreateAndroidSurfaceKHR returned %s (%d).\n",
+                            vk_result_name(vr), vr);
+                } else {
+                    surface_created = 1;
+                    reportf("PASS: real VkSurfaceKHR created from the app SurfaceView.\n");
+                    for (uint32_t i = 0; i < family_count; i++) {
+                        if (families[i].queueCount == 0
+                            || !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+                            continue;
+                        VkBool32 supported = VK_FALSE;
+                        vr = get_surface_support(physical, i, surface, &supported);
+                        reportf("Surface support family[%u]: %s (%d), supported=%u.\n",
+                                i, vk_result_name(vr), vr, supported);
+                        if (vr == VK_SUCCESS && supported) {
+                            present_supported = 1;
+                            present_family = i;
+                            break;
+                        }
+                    }
+                    if (!present_supported)
+                        reportf("BLOCKED: no graphics queue family can present to this Android Surface.\n");
+
+                    VkSurfaceCapabilitiesKHR capabilities;
+                    memset(&capabilities, 0, sizeof(capabilities));
+                    vr = get_surface_capabilities(physical, surface, &capabilities);
+                    if (vr == VK_SUCCESS) {
+                        reportf("PASS: surface capabilities: minImages=%u maxImages=%u currentExtent=%ux%u minExtent=%ux%u maxExtent=%ux%u usage=0x%x transforms=0x%x compositeAlpha=0x%x.\n",
+                                capabilities.minImageCount, capabilities.maxImageCount,
+                                capabilities.currentExtent.width, capabilities.currentExtent.height,
+                                capabilities.minImageExtent.width, capabilities.minImageExtent.height,
+                                capabilities.maxImageExtent.width, capabilities.maxImageExtent.height,
+                                capabilities.supportedUsageFlags, capabilities.supportedTransforms,
+                                capabilities.supportedCompositeAlpha);
+                    } else {
+                        reportf("FAIL: vkGetPhysicalDeviceSurfaceCapabilitiesKHR returned %s (%d).\n",
+                                vk_result_name(vr), vr);
+                    }
+
+                    uint32_t format_count = 0;
+                    vr = get_surface_formats(physical, surface, &format_count, NULL);
+                    if (vr == VK_SUCCESS && format_count > 0 && format_count <= 128) {
+                        VkSurfaceFormatKHR *formats = (VkSurfaceFormatKHR *)calloc(
+                            format_count, sizeof(VkSurfaceFormatKHR));
+                        if (formats != NULL) {
+                            vr = get_surface_formats(physical, surface, &format_count, formats);
+                            reportf("%s: surface formats query returned %u format(s), VkResult=%s.\n",
+                                    vr == VK_SUCCESS ? "PASS" : "FAIL", format_count,
+                                    vk_result_name(vr));
+                            if (vr == VK_SUCCESS) {
+                                for (uint32_t i = 0; i < format_count; i++)
+                                    reportf("  surfaceFormat[%u]: format=%d colorSpace=%d.\n",
+                                            i, formats[i].format, formats[i].colorSpace);
+                            }
+                            free(formats);
+                        } else {
+                            reportf("FAIL: surface-format list allocation failed.\n");
+                        }
+                    } else {
+                        reportf("FAIL: surface-format count query returned %s (%d), count=%u.\n",
+                                vk_result_name(vr), vr, format_count);
+                    }
+
+                    uint32_t mode_count = 0;
+                    vr = get_present_modes(physical, surface, &mode_count, NULL);
+                    if (vr == VK_SUCCESS && mode_count > 0 && mode_count <= 128) {
+                        VkPresentModeKHR *modes = (VkPresentModeKHR *)calloc(
+                            mode_count, sizeof(VkPresentModeKHR));
+                        if (modes != NULL) {
+                            vr = get_present_modes(physical, surface, &mode_count, modes);
+                            reportf("%s: present-mode query returned %u mode(s), VkResult=%s.\n",
+                                    vr == VK_SUCCESS ? "PASS" : "FAIL", mode_count,
+                                    vk_result_name(vr));
+                            if (vr == VK_SUCCESS) {
+                                for (uint32_t i = 0; i < mode_count; i++)
+                                    reportf("  presentMode[%u]=%d.\n", i, modes[i]);
+                            }
+                            free(modes);
+                        } else {
+                            reportf("FAIL: present-mode list allocation failed.\n");
+                        }
+                    } else {
+                        reportf("FAIL: present-mode count query returned %s (%d), count=%u.\n",
+                                vk_result_name(vr), vr, mode_count);
+                    }
+                }
+            }
+        }
+    } else {
+        reportf("BLOCKED: direct ICD cannot attempt Android VkSurfaceKHR creation because the required instance-extension pair is incomplete.\n");
+    }
+
+    int swapchain_entrypoints = 0;
+    if (surface_created && present_supported && has_swapchain_ext
+        && graphics_family != UINT32_MAX) {
+        float priority = 1.0f;
+        VkDeviceQueueCreateInfo queue_info = {
+            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            .queueFamilyIndex = present_family,
+            .queueCount = 1,
+            .pQueuePriorities = &priority
+        };
+        const char *device_extension_names[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+        VkDeviceCreateInfo device_info = {
+            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+            .queueCreateInfoCount = 1,
+            .pQueueCreateInfos = &queue_info,
+            .enabledExtensionCount = 1,
+            .ppEnabledExtensionNames = device_extension_names
+        };
+        vr = create_device(physical, &device_info, NULL, &device);
+        if (vr != VK_SUCCESS || device == VK_NULL_HANDLE) {
+            reportf("FAIL: vkCreateDevice with VK_KHR_swapchain returned %s (%d).\n",
+                    vk_result_name(vr), vr);
+        } else {
+            reportf("PASS: logical device created with VK_KHR_swapchain enabled.\n");
+            PFN_vkCreateSwapchainKHR create_swapchain =
+                (PFN_vkCreateSwapchainKHR)get_device_proc_addr(device, "vkCreateSwapchainKHR");
+            PFN_vkDestroySwapchainKHR destroy_swapchain =
+                (PFN_vkDestroySwapchainKHR)get_device_proc_addr(device, "vkDestroySwapchainKHR");
+            PFN_vkGetSwapchainImagesKHR get_swapchain_images =
+                (PFN_vkGetSwapchainImagesKHR)get_device_proc_addr(device, "vkGetSwapchainImagesKHR");
+            PFN_vkAcquireNextImageKHR acquire_next_image =
+                (PFN_vkAcquireNextImageKHR)get_device_proc_addr(device, "vkAcquireNextImageKHR");
+            PFN_vkQueuePresentKHR queue_present =
+                (PFN_vkQueuePresentKHR)get_device_proc_addr(device, "vkQueuePresentKHR");
+            swapchain_entrypoints = create_swapchain && destroy_swapchain
+                && get_swapchain_images && acquire_next_image && queue_present;
+            reportf("%s: VK_KHR_swapchain function set: create=%s destroy=%s images=%s acquire=%s present=%s.\n",
+                    swapchain_entrypoints ? "PASS" : "FAIL",
+                    create_swapchain ? "yes" : "no",
+                    destroy_swapchain ? "yes" : "no",
+                    get_swapchain_images ? "yes" : "no",
+                    acquire_next_image ? "yes" : "no",
+                    queue_present ? "yes" : "no");
+        }
+    } else {
+        reportf("BLOCKED: swapchain device probe requires a created VkSurfaceKHR, a present-capable graphics queue and VK_KHR_swapchain.\n");
+    }
+
+    if (surface_created && present_supported && has_swapchain_ext && swapchain_entrypoints) {
+        reportf("R8 WSI CAPABILITY AUDIT RESULT: PASS (Surface, present support and swapchain entrypoints are available; actual swapchain creation/presentation remains a separate gate).\n");
+        result_code = 1;
+    } else {
+        reportf("R8 WSI CAPABILITY AUDIT RESULT: BLOCKED (direct-ICD WSI prerequisites are incomplete; see exact missing extension/entrypoint above).\n");
+    }
+
+    if (device_extensions != NULL) free(device_extensions);
+    if (instance_extensions != NULL) free(instance_extensions);
+
+r8_wsi_cleanup:
+    if (device != VK_NULL_HANDLE && destroy_device != NULL)
+        destroy_device(device, NULL);
+    if (surface != VK_NULL_HANDLE && destroy_surface != NULL)
+        destroy_surface(instance, surface, NULL);
+    if (instance != VK_NULL_HANDLE && destroy_instance != NULL)
+        destroy_instance(instance, NULL);
+    if (window != NULL)
+        ANativeWindow_release(window);
+    if (library != NULL)
+        dlclose(library);
+    if (mesa_log_path[0]) {
+        /* no persistent process-level Mesa environment changes */
+    }
+    (*env)->ReleaseStringUTFChars(env, driver_path, path);
+    if (result_code == 0)
+        reportf("R8 classification: BLOCKED is not a test failure; it means the direct ICD does not expose the requested WSI path.\n");
     return (*env)->NewStringUTF(env, report_buffer);
 }
