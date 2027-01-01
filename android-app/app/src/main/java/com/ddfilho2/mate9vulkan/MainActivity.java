@@ -149,7 +149,7 @@ public final class MainActivity extends Activity {
         addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
         addButton(pageContent, "BATERIA COMPLETA 4: Kbase + PanVK + AHB BLOB + Surface 300 frames", v -> runSelfTests());
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
-        addButton(pageContent, "TESTE R6: AHB + DMA-BUF próprio (own=1)", v -> runAhbImportProbe());
+        addButton(pageContent, "TESTE R7: DMA-BUF próprio — 12 ciclos / 4 tamanhos", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
         addButton(pageContent, "Copiar relatório", v -> copyReport());
         addButton(pageContent, "Compartilhar relatório", v -> shareReport());
