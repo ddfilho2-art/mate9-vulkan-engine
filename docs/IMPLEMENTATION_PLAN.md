@@ -1,3 +1,15 @@
+## R7 implementation — repeated PanVK-owned DMA-BUF lifecycle stress
+
+Branch: `bringup/mate9-r7-dmabuf-stress`, based on the R6 own-export branch.
+
+R7 preserves the R6 test case implementation and changes the battery driver to a fixed 4 × 3 matrix: 64 KiB, 256 KiB, 1 MiB and 4 MiB, each executed three times. Each case creates a new VkDevice, allocates and exports a PanVK-owned DMA-BUF, verifies GPU write and CPU-to-GPU readback where supported, then destroys all Vulkan objects and closes the FD. The complete matrix is 12 independent lifecycles.
+
+The workload is bounded; no long-running thermal soak is included. The report has an explicit 12-case acceptance summary. This tests allocator/device reinitialization repeatability and FD/resource cleanup, but not cross-device import or WSI.
+
+The R7 APK uses a distinct application ID suffix `.surfaceprobe.r7stress` so the R6 baseline can remain installed and available for comparison. Build and static validation must pass before requesting a handset run. Handset validation remains PENDING until the R7 APK report is returned.
+
+---
+
 # Implementation plan and acceptance gates
 
 ## Diagnostic round 4 — handset evidence (2026-12-30, Mate 9 MHA-AL00)
