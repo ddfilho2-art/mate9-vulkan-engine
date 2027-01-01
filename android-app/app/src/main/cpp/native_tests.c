@@ -5736,6 +5736,9 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
 
     int surface_created = 0;
     int present_supported = 0;
+    int surface_capabilities_ok = 0;
+    int surface_formats_ok = 0;
+    int surface_present_modes_ok = 0;
     uint32_t present_family = UINT32_MAX;
     uint32_t graphics_family = UINT32_MAX;
     uint32_t family_count = 0;
@@ -5821,6 +5824,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
                     memset(&capabilities, 0, sizeof(capabilities));
                     vr = get_surface_capabilities(physical, surface, &capabilities);
                     if (vr == VK_SUCCESS) {
+                        surface_capabilities_ok = 1;
                         reportf("PASS: surface capabilities: minImages=%u maxImages=%u currentExtent=%ux%u minExtent=%ux%u maxExtent=%ux%u usage=0x%x transforms=0x%x compositeAlpha=0x%x.\n",
                                 capabilities.minImageCount, capabilities.maxImageCount,
                                 capabilities.currentExtent.width, capabilities.currentExtent.height,
@@ -5840,6 +5844,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
                             format_count, sizeof(VkSurfaceFormatKHR));
                         if (formats != NULL) {
                             vr = get_surface_formats(physical, surface, &format_count, formats);
+                            surface_formats_ok = (vr == VK_SUCCESS && format_count > 0);
                             reportf("%s: surface formats query returned %u format(s), VkResult=%s.\n",
                                     vr == VK_SUCCESS ? "PASS" : "FAIL", format_count,
                                     vk_result_name(vr));
@@ -5864,6 +5869,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
                             mode_count, sizeof(VkPresentModeKHR));
                         if (modes != NULL) {
                             vr = get_present_modes(physical, surface, &mode_count, modes);
+                            surface_present_modes_ok = (vr == VK_SUCCESS && mode_count > 0);
                             reportf("%s: present-mode query returned %u mode(s), VkResult=%s.\n",
                                     vr == VK_SUCCESS ? "PASS" : "FAIL", mode_count,
                                     vk_result_name(vr));
@@ -5940,7 +5946,14 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAndroidWsi(
         reportf("BLOCKED: swapchain device probe requires a created VkSurfaceKHR, a present-capable graphics queue and VK_KHR_swapchain.\n");
     }
 
-    if (surface_created && present_supported && has_swapchain_ext && swapchain_entrypoints) {
+    reportf("WSI surface query summary: capabilities=%s formats=%s presentModes=%s presentQueue=%s.\\n",
+            surface_capabilities_ok ? "PASS" : "FAIL",
+            surface_formats_ok ? "PASS" : "FAIL",
+            surface_present_modes_ok ? "PASS" : "FAIL",
+            present_supported ? "PASS" : "FAIL");
+    if (surface_created && present_supported && surface_capabilities_ok
+        && surface_formats_ok && surface_present_modes_ok
+        && has_swapchain_ext && swapchain_entrypoints) {
         reportf("R8 WSI CAPABILITY AUDIT RESULT: PASS (Surface, present support and swapchain entrypoints are available; actual swapchain creation/presentation remains a separate gate).\n");
         result_code = 1;
     } else {
