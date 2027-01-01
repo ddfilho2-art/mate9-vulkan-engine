@@ -829,17 +829,17 @@ public final class MainActivity extends Activity {
             String result;
             try {
                 result = nativeRunAndroidWsiPresent(driver.getAbsolutePath(), surface, 500);
-                result += "\\nJava Surface valid after R10: " + surface.isValid() + "\\n";
+                result += "\nJava Surface valid after R10: " + surface.isValid() + "\n";
                 result += "SurfaceView lifecycle: available=" + surfaceAvailable
-                        + "; size=" + surfaceWidth + "x" + surfaceHeight + "\\n";
+                        + "; size=" + surfaceWidth + "x" + surfaceHeight + "\n";
             } catch (Throwable error) {
-                result = "FAIL: R10 Android Vulkan WSI JNI: " + describe(error) + "\\n";
+                result = "FAIL: R10 Android Vulkan WSI JNI: " + describe(error) + "\n";
             }
             final String finalResult = result;
             runOnUiThread(() -> {
-                appendReport("\\n\\n============================================================\\n");
-                appendReport("R10 ANDROID VULKAN SWAPCHAIN / PRESENT TEST\\n");
-                appendReport("============================================================\\n");
+                appendReport("\n\n============================================================\n");
+                appendReport("R10 ANDROID VULKAN SWAPCHAIN / PRESENT TEST\n");
+                appendReport("============================================================\n");
                 appendReport(finalResult);
                 nativeTestsRunning = false;
                 if (statusView != null) statusView.setText("Status: R10 concluído; confira criação da swapchain, quadros e VkResult.");
