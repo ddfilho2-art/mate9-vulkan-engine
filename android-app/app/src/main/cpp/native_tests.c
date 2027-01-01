@@ -10395,7 +10395,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTextureReadback(
             .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             .srcAccessMask = 0,
             .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT
+            .dependencyFlags = 0
         },
         {
             .srcSubpass = 0,
@@ -10404,7 +10404,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTextureReadback(
             .dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT,
             .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-            .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT
+            .dependencyFlags = 0
         }
     };
     VkRenderPassCreateInfo offscreen_render_pass_info = {
