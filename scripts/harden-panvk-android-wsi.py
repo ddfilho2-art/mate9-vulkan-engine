@@ -152,7 +152,17 @@ panvk_android_swapchain_queue_present(
    void *ahb_data = NULL;
    if (AHardwareBuffer_lock(chain->images[image_index].ahb,
                             AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
-                            -1, NULL, &ahb_data) != 0 || ahb_data == NULL) {
+                            -1, NULL, &ahb_data) != 0) {
+      result = VK_ERROR_MEMORY_MAP_FAILED;
+      goto post_window_buffer;
+   }
+   if (ahb_data == NULL) {
+      int release_fence_fd = -1;
+      if (AHardwareBuffer_unlock(chain->images[image_index].ahb,
+                                 &release_fence_fd) != 0)
+         result = VK_ERROR_MEMORY_MAP_FAILED;
+      if (release_fence_fd >= 0)
+         close(release_fence_fd);
       result = VK_ERROR_MEMORY_MAP_FAILED;
       goto post_window_buffer;
    }
