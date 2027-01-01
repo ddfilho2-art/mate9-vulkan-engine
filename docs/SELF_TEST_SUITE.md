@@ -82,3 +82,16 @@ The R7 APK preserves all R6 checks and expands the own-export battery into a bou
 - Acceptance requires 12/12 PASS. BLOCKED and SKIP are not silently promoted to PASS.
 
 This round measures repeatability of the already-proven same-device own-allocation path and catches failures that appear only after repeated device/FD allocation and teardown. It does **not** claim cross-device DMA-BUF import, Android gralloc integration, or Vulkan WSI; those remain separate gates.
+
+
+## R8 — Android WSI capability audit
+
+The R8 APK adds an app-process audit against the imported PanVK ICD and the live Android SurfaceView.
+
+The audit enumerates the ICD's instance and device extensions. When VK_KHR_surface and VK_KHR_android_surface are both advertised, it attempts to create a real VkSurfaceKHR, then queries presentation support for graphics queue families, surface capabilities, formats and present modes. It also checks VK_KHR_swapchain, creates a device with that extension when the prerequisites are satisfied, and resolves the swapchain function set.
+
+This gate does not create a swapchain, acquire images, render to a swapchain image or call vkQueuePresentKHR. These are the next gate only after the direct ICD demonstrates the required WSI path.
+
+The current API 28 PanVK build sets GRALLOC=0; the local libhardware / libsync fallbacks return ENOSYS. A successful offscreen or CPU-copy Surface test must not be interpreted as proof of Vulkan WSI. The R8 result must identify missing extensions or functions explicitly.
+
+The R8 APK is side-by-side (.surfaceprobe.r8wsi) and retains the existing R7 stress/report controls. Run the integrated battery to get the full memory/runtime/Surface/WSI picture, or use the dedicated R8 WSI audit button to repeat only the capability check.
