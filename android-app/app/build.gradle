@@ -30,8 +30,8 @@ android {
     buildTypes {
         debug {
             // Keep round2/round3 probes installed; this build has a distinct package id.
-            applicationIdSuffix ".surfaceprobe.r7stress"
-            versionNameSuffix "-r7-dmabuf-stress"
+            applicationIdSuffix ".surfaceprobe.r8wsi"
+            versionNameSuffix "-r8-wsi-audit"
             debuggable true
         }
     }
