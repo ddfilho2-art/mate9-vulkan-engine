@@ -29,9 +29,9 @@ android {
 
     buildTypes {
         debug {
-            // Keep R7/R8/R10 probes installed; R11 uses a distinct package id.
-            applicationIdSuffix ".surfaceprobe.r11graphics"
-            versionNameSuffix "-r11-swapchain-graphics"
+            // Keep earlier probes installed; R12 uses a distinct package id.
+            applicationIdSuffix ".surfaceprobe.r12texture"
+            versionNameSuffix "-r12-texture-sampling"
             debuggable true
         }
     }
