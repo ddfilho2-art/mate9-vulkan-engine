@@ -2,7 +2,7 @@
 
 Projeto de bring-up de um runtime Vulkan alternativo para o **Huawei Mate 9 MHA-AL00**, com foco inicial na Mali-G71 do Kirin 960 e em execução isolada, sem root e sem substituir o driver gráfico do sistema.
 
-> **Estado:** investigação e diagnóstico de hardware. Ainda não existe um binário PanVK validado no Mate 9. Nenhuma alteração é feita no firmware ou nas partições do telefone.
+> **Estado em 01/01/2027:** o PanVK carregou no processo do APK do Mate 9 e passou testes reais de Vulkan, incluindo importação AHardwareBuffer, leitura de pixels produzidos pela GPU e 12/12 ciclos de exportação DMA-BUF próprios no R7. Isso valida o caminho de memória testado, mas **não** comprova ainda uma VkSwapchainKHR, apresentação Vulkan real, compatibilidade com Winlator/DXVK ou jogos. O R8 adiciona uma auditoria de viabilidade WSI no próprio ICD. O firmware e o driver gráfico de fábrica permanecem intocados.
 
 ## Objetivo
 
