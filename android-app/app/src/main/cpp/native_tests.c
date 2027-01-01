@@ -7317,10 +7317,10 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
     };
     vr = create_render_pass(device, &render_pass_info, NULL, &graphics_render_pass);
     if (vr != VK_SUCCESS || graphics_render_pass == VK_NULL_HANDLE) {
-        reportf("FAIL: R11 vkCreateRenderPass: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R11 vkCreateRenderPass: %s (%d).\n", vk_result_name(vr), vr);
         goto r11_cleanup;
     }
-    reportf("PASS: R11 VkRenderPass created for swapchain format=%d; finalLayout=PRESENT_SRC_KHR.\\n",
+    reportf("PASS: R11 VkRenderPass created for swapchain format=%d; finalLayout=PRESENT_SRC_KHR.\n",
             selected_format.format);
 
     for (uint32_t i = 0; i < image_count; i++) {
@@ -7339,11 +7339,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
         };
         vr = create_image_view(device, &view_info, NULL, &image_views[i]);
         if (vr != VK_SUCCESS || image_views[i] == VK_NULL_HANDLE) {
-            reportf("FAIL: R11 vkCreateImageView[%u]: %s (%d).\\n", i, vk_result_name(vr), vr);
+            reportf("FAIL: R11 vkCreateImageView[%u]: %s (%d).\n", i, vk_result_name(vr), vr);
             goto r11_cleanup;
         }
     }
-    reportf("PASS: R11 created %u VkImageView objects for swapchain images.\\n", image_count);
+    reportf("PASS: R11 created %u VkImageView objects for swapchain images.\n", image_count);
 
     VkShaderModuleCreateInfo vertex_shader_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -7352,7 +7352,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
     };
     vr = create_shader_module(device, &vertex_shader_info, NULL, &vertex_shader);
     if (vr != VK_SUCCESS || vertex_shader == VK_NULL_HANDLE) {
-        reportf("FAIL: R11 vertex shader module: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R11 vertex shader module: %s (%d).\n", vk_result_name(vr), vr);
         goto r11_cleanup;
     }
     VkShaderModuleCreateInfo fragment_shader_info = {
@@ -7362,10 +7362,10 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
     };
     vr = create_shader_module(device, &fragment_shader_info, NULL, &fragment_shader);
     if (vr != VK_SUCCESS || fragment_shader == VK_NULL_HANDLE) {
-        reportf("FAIL: R11 fragment shader module: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R11 fragment shader module: %s (%d).\n", vk_result_name(vr), vr);
         goto r11_cleanup;
     }
-    reportf("PASS: R11 vertex and fragment SPIR-V shader modules created.\\n");
+    reportf("PASS: R11 vertex and fragment SPIR-V shader modules created.\n");
 
     VkPipelineShaderStageCreateInfo shader_stages[2] = {
         {
@@ -7432,7 +7432,7 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
     };
     vr = create_pipeline_layout(device, &pipeline_layout_info, NULL, &graphics_pipeline_layout);
     if (vr != VK_SUCCESS || graphics_pipeline_layout == VK_NULL_HANDLE) {
-        reportf("FAIL: R11 vkCreatePipelineLayout: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R11 vkCreatePipelineLayout: %s (%d).\n", vk_result_name(vr), vr);
         goto r11_cleanup;
     }
     VkGraphicsPipelineCreateInfo pipeline_info = {
@@ -7452,10 +7452,10 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
     };
     vr = create_graphics_pipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &graphics_pipeline);
     if (vr != VK_SUCCESS || graphics_pipeline == VK_NULL_HANDLE) {
-        reportf("FAIL: R11 vkCreateGraphicsPipelines: %s (%d).\\n", vk_result_name(vr), vr);
+        reportf("FAIL: R11 vkCreateGraphicsPipelines: %s (%d).\n", vk_result_name(vr), vr);
         goto r11_cleanup;
     }
-    reportf("PASS: R11 graphics pipeline created (triangle-list, no vertex buffers, gl_VertexIndex).\\n");
+    reportf("PASS: R11 graphics pipeline created (triangle-list, no vertex buffers, gl_VertexIndex).\n");
 
     for (uint32_t i = 0; i < image_count; i++) {
         VkFramebufferCreateInfo framebuffer_info = {
@@ -7469,11 +7469,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
         };
         vr = create_framebuffer(device, &framebuffer_info, NULL, &framebuffers[i]);
         if (vr != VK_SUCCESS || framebuffers[i] == VK_NULL_HANDLE) {
-            reportf("FAIL: R11 vkCreateFramebuffer[%u]: %s (%d).\\n", i, vk_result_name(vr), vr);
+            reportf("FAIL: R11 vkCreateFramebuffer[%u]: %s (%d).\n", i, vk_result_name(vr), vr);
             goto r11_cleanup;
         }
     }
-    reportf("PASS: R11 created %u VkFramebuffer objects; each targets one swapchain image.\\n",
+    reportf("PASS: R11 created %u VkFramebuffer objects; each targets one swapchain image.\n",
             image_count);
 
     VkCommandPoolCreateInfo pool_info = {
@@ -7638,7 +7638,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiGraphics(
                 stage_failed = 1;
                 break;
             }
-            image_layouts[image_index] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             completed_frames++;
         }
         double stage_elapsed = mate9_wsi_now_ms() - stage_start_ms;
