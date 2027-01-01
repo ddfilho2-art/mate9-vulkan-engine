@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private static native String nativeRunPanvkTests(String driverPath, Surface surface, int presentationFrames);
     private static native String nativeProbeKbase();
     private static native String nativeProbeAhb(String driverPath);
+    private static native String nativeProbeAndroidWsi(String driverPath, Surface surface);
 
     static {
         System.loadLibrary("mate9vk");
@@ -152,6 +153,7 @@ public final class MainActivity extends Activity {
         addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
         addButton(pageContent, "BATERIA COMPLETA 4: Kbase + PanVK + AHB BLOB + Surface 300 frames", v -> runSelfTests());
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
+        addButton(pageContent, "R8: auditar WSI Vulkan Android (Surface / Swapchain)", v -> runAndroidWsiAudit());
         addButton(pageContent, "TESTE R7: DMA-BUF próprio — 12 ciclos / 4 tamanhos", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
         addButton(pageContent, "Salvar resumo curto (TXT)", v -> saveSummaryReport());
@@ -700,6 +702,21 @@ public final class MainActivity extends Activity {
                 } else {
                     tests.append("\nANDROID SURFACE / BUFFERQUEUE STRESS: BLOCKED (SurfaceView unavailable when battery started).\n");
                 }
+
+                if (batterySurface != null && batterySurface.isValid()) {
+                    setTestStatus("R8 Android WSI — auditoria de extensões e superfície");
+                    tests.append("\n\n============================================================\n");
+                    tests.append("R8 ANDROID VULKAN WSI CAPABILITY AUDIT\n");
+                    tests.append("============================================================\n");
+                    try {
+                        tests.append(nativeProbeAndroidWsi(driver.getAbsolutePath(), batterySurface));
+                    } catch (Throwable error) {
+                        tests.append("FAIL: R8 Android WSI audit JNI: ")
+                                .append(describe(error)).append('\n');
+                    }
+                } else {
+                    tests.append("\nR8 ANDROID WSI CAPABILITY AUDIT: BLOCKED (SurfaceView unavailable).\n");
+                }
             } else {
                 tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
                 tests.append("A GPU/EGL do sistema será registrada como referência, mas não contará como aprovação do PanVK.\n");
@@ -783,6 +800,45 @@ public final class MainActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             });
         }, "mate9-surface-present").start();
+    }
+
+    private void runAndroidWsiAudit() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "Já existe um teste nativo em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        File driver = getImportedDriverFile();
+        if (!driver.isFile()) {
+            Toast.makeText(this, "Importe o driver PanVK antes da auditoria WSI.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Surface current = surfacePreview == null ? null : surfacePreview.getHolder().getSurface();
+        if (!surfaceAvailable || current == null || !current.isValid()) {
+            Toast.makeText(this, "Mantenha o aplicativo em primeiro plano até a SurfaceView ficar pronta.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        final Surface surface = current;
+        nativeTestsRunning = true;
+        if (statusView != null) statusView.setText("Status: auditando extensões Vulkan Android WSI...");
+        new Thread(() -> {
+            String result;
+            try {
+                result = nativeProbeAndroidWsi(driver.getAbsolutePath(), surface);
+            } catch (Throwable error) {
+                result = "FAIL: R8 Android WSI audit JNI: " + describe(error) + "\n";
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                appendReport("\n\n============================================================\n");
+                appendReport("R8 ANDROID VULKAN WSI CAPABILITY AUDIT\n");
+                appendReport("============================================================\n");
+                appendReport(finalResult);
+                nativeTestsRunning = false;
+                if (statusView != null) statusView.setText("Status: auditoria WSI concluída; consulte os requisitos ausentes.");
+                Toast.makeText(this, "Auditoria WSI concluída. Salve o resumo curto.", Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-r8-wsi-audit").start();
     }
 
     private void runAhbImportProbe() {
