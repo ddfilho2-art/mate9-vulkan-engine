@@ -10037,8 +10037,8 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTextureReadback(
 
     VkShaderModuleCreateInfo vertex_shader_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = sizeof(mate9_r13_texture_vert_spv),
-        .pCode = mate9_r13_texture_vert_spv
+        .codeSize = sizeof(mate9_r12_texture_vert_spv),
+        .pCode = mate9_r12_texture_vert_spv
     };
     vr = create_shader_module(device, &vertex_shader_info, NULL, &vertex_shader);
     if (vr != VK_SUCCESS || vertex_shader == VK_NULL_HANDLE) {
@@ -10047,8 +10047,8 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiTextureReadback(
     }
     VkShaderModuleCreateInfo fragment_shader_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = sizeof(mate9_r13_texture_frag_spv),
-        .pCode = mate9_r13_texture_frag_spv
+        .codeSize = sizeof(mate9_r12_texture_frag_spv),
+        .pCode = mate9_r12_texture_frag_spv
     };
     vr = create_shader_module(device, &fragment_shader_info, NULL, &fragment_shader);
     if (vr != VK_SUCCESS || fragment_shader == VK_NULL_HANDLE) {
