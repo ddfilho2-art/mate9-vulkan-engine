@@ -205,11 +205,34 @@ new_create_count = """    VkResult result;
         pCreateInfo->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE ||
         pCreateInfo->minImageCount < 2 || pCreateInfo->minImageCount > 4 ||
         pCreateInfo->imageUsage == 0 ||
-        (pCreateInfo->imageUsage & ~supported_usage) != 0)
+        (pCreateInfo->imageUsage & ~supported_usage) != 0 ||
+        pCreateInfo->presentMode != VK_PRESENT_MODE_FIFO_KHR ||
+        pCreateInfo->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
+        !(pCreateInfo->compositeAlpha &
+          (VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)) ||
+        pCreateInfo->imageExtent.width == 0 || pCreateInfo->imageExtent.height == 0 ||
+        pCreateInfo->imageExtent.width > 4096 || pCreateInfo->imageExtent.height > 4096)
        return VK_ERROR_INITIALIZATION_FAILED;
     uint32_t num_images = pCreateInfo->minImageCount;
 """
 replace_once(old_create_count, new_create_count, "swapchain create-info validation")
+
+old_image_init = """   chain->base.image_count = num_images;
+   chain->next_image = 0;"""
+new_image_init = """   chain->base.image_count = num_images;
+   /* wsi_swapchain_init()/wsi_create_image() normally establish these
+    * sentinel values. This Android AHB backend builds the images manually,
+    * so initialize the FD fields explicitly to prevent fd 0 being mistaken
+    * for an exported dma-buf or explicit-sync fence. */
+#ifndef _WIN32
+   for (uint32_t i = 0; i < num_images; i++) {
+      chain->images[i].base.dma_buf_fd = -1;
+      for (uint32_t j = 0; j < WSI_ES_COUNT; j++)
+         chain->images[i].base.explicit_sync[j].fd = -1;
+   }
+#endif
+   chain->next_image = 0;"""
+replace_once(old_image_init, new_image_init, "WSI image FD sentinel initialization")
 
 replace_once("    chain->base.alloc = *pAllocator;",
              "    chain->base.alloc = pAllocator ? *pAllocator : dev->alloc;",
