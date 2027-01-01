@@ -37,10 +37,13 @@ import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.io.OutputStream;
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.security.MessageDigest;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_CREATE_REPORT = 701;
@@ -151,6 +154,8 @@ public final class MainActivity extends Activity {
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
         addButton(pageContent, "TESTE R7: DMA-BUF próprio — 12 ciclos / 4 tamanhos", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
+        addButton(pageContent, "Salvar resumo curto (TXT)", v -> saveSummaryReport());
+        addButton(pageContent, "Salvar pacote dividido (ZIP)", v -> saveSplitReportZip());
         addButton(pageContent, "Copiar relatório", v -> copyReport());
         addButton(pageContent, "Compartilhar relatório", v -> shareReport());
 
@@ -174,7 +179,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(240)));
 
         Button saveReportButton = new Button(this);
-        saveReportButton.setText("Salvar relatório TXT");
+        saveReportButton.setText("Salvar relatório completo (TXT)");
         saveReportButton.setOnClickListener(v -> saveReport());
         LinearLayout.LayoutParams saveButtonParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -819,11 +824,149 @@ public final class MainActivity extends Activity {
         if (reportView != null) reportView.setText(report);
     }
 
+    private void saveSummaryReport() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "00_RESUMO_MATE9_VULKAN.txt");
+        try {
+            startActivityForResult(intent, 704);
+        } catch (Throwable error) {
+            Toast.makeText(this, "Não foi possível abrir o salvamento: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saveSplitReportZip() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "MATE9_VULKAN_RELATORIOS_DIVIDIDOS.zip");
+        try {
+            startActivityForResult(intent, 703);
+        } catch (Throwable error) {
+            Toast.makeText(this, "Não foi possível abrir o salvamento ZIP: " + describe(error),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String buildSummaryReport() {
+        String[] lines = report.split("\\r?\\n");
+        StringBuilder summary = new StringBuilder();
+        summary.append("MATE 9 VULKAN ENGINE - RESUMO CONSOLIDADO\n");
+        summary.append("Gerado em: ").append(new Date()).append('\n');
+        summary.append("Pacote: ").append(getPackageName()).append('\n');
+        summary.append("Dispositivo: ").append(Build.MANUFACTURER).append(' ')
+                .append(Build.MODEL).append("; Android ").append(Build.VERSION.RELEASE)
+                .append("; API ").append(Build.VERSION.SDK_INT).append('\n');
+        summary.append("ABI: ").append(join(Build.SUPPORTED_ABIS)).append('\n');
+        summary.append("Tamanho do relatório integral: ")
+                .append(report.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+                .append(" bytes\n\n");
+        int pass = 0, fail = 0, blocked = 0;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("PASS")) pass++;
+            else if (trimmed.startsWith("FAIL")) fail++;
+            else if (trimmed.startsWith("BLOCKED")) blocked++;
+        }
+        summary.append("CONTAGEM DE RESULTADOS (linhas iniciadas por PASS/FAIL/BLOCKED)\n");
+        summary.append("PASS=").append(pass).append(" | FAIL=").append(fail)
+                .append(" | BLOCKED=").append(blocked).append("\n\n");
+        summary.append("IDENTIFICAÇÃO / CONTEXTO INICIAL\n");
+        int initialLimit = Math.min(lines.length, 35);
+        for (int i = 0; i < initialLimit; i++) summary.append(lines[i]).append('\n');
+        summary.append("\nRESULTADOS E ALERTAS IMPORTANTES\n");
+        int emitted = 0;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            boolean relevant = trimmed.startsWith("PASS") || trimmed.startsWith("FAIL")
+                    || trimmed.startsWith("BLOCKED") || trimmed.startsWith("WARN")
+                    || trimmed.startsWith("R7 ") || trimmed.contains("R7 PANVK-OWNED")
+                    || trimmed.contains("STRESS SUMMARY") || trimmed.contains("acceptance:");
+            if (!relevant || trimmed.isEmpty()) continue;
+            summary.append(trimmed).append('\n');
+            emitted++;
+            if (emitted >= 350 || summary.length() >= 80 * 1024) {
+                summary.append("[Resumo limitado para facilitar o envio; consulte o ZIP para os logs completos.]\n");
+                break;
+            }
+        }
+        summary.append("\nIMPORTANTE: resumo automático por marcadores. PASS/FAIL/BLOCKED devem ser interpretados junto do contexto técnico.\n");
+        summary.append("Envie este arquivo primeiro. Se necessário, envie o ZIP dividido ou apenas a parte solicitada.\n");
+        return summary.toString();
+    }
+
+    private static List<String> splitReportIntoParts(String source, int maxBytes) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        int currentBytes = 0;
+        String[] lines = source.split("(?<=\\n)", -1);
+        for (String line : lines) {
+            int lineBytes = line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (current.length() > 0 && currentBytes + lineBytes > maxBytes) {
+                parts.add(current.toString());
+                current.setLength(0);
+                currentBytes = 0;
+            }
+            if (lineBytes > maxBytes) {
+                int start = 0;
+                while (start < line.length()) {
+                    int end = Math.min(line.length(), start + maxBytes / 2);
+                    String piece = line.substring(start, end);
+                    if (current.length() > 0 && currentBytes
+                            + piece.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxBytes) {
+                        parts.add(current.toString());
+                        current.setLength(0);
+                        currentBytes = 0;
+                    }
+                    current.append(piece);
+                    currentBytes += piece.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                    start = end;
+                }
+            } else {
+                current.append(line);
+                currentBytes += lineBytes;
+            }
+        }
+        if (current.length() > 0 || parts.isEmpty()) parts.add(current.toString());
+        return parts;
+    }
+
+    private static void addZipTextEntry(ZipOutputStream zip, String name, String content)
+            throws IOException {
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        zip.closeEntry();
+    }
+
+    private void writeSplitReportZip(Uri uri) throws IOException {
+        try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+            if (output == null) throw new IOException("O provedor não abriu o arquivo ZIP.");
+            try (ZipOutputStream zip = new ZipOutputStream(output)) {
+                addZipTextEntry(zip, "00_RESUMO.txt", buildSummaryReport());
+                addZipTextEntry(zip, "LEIA-ME.txt",
+                        "Mate 9 Vulkan Engine - pacote de diagnóstico dividido\n"
+                        + "Envie primeiro 00_RESUMO.txt.\n"
+                        + "Os arquivos 01_RELATORIO_PARTE_XX.txt contêm o relatório original integral, "
+                        + "em ordem e sem descarte de linhas.\n"
+                        + "Cada parte tem aproximadamente até 120 KiB para facilitar anexos individuais.\n");
+                List<String> parts = splitReportIntoParts(report, 120 * 1024);
+                for (int i = 0; i < parts.size(); i++) {
+                    String name = String.format(Locale.ROOT, "%02d_RELATORIO_PARTE_%02d.txt",
+                            i + 1, i + 1);
+                    addZipTextEntry(zip, name, parts.get(i));
+                }
+                zip.finish();
+            }
+        }
+    }
+
     private void saveReport() {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("text/plain");
-        intent.putExtra(Intent.EXTRA_TITLE, "mate9-vulkan-diagnostics.txt");
+        intent.putExtra(Intent.EXTRA_TITLE, "mate9-vulkan-diagnostics-completo.txt");
         try {
             startActivityForResult(intent, REQUEST_CREATE_REPORT);
         } catch (Throwable error) {
@@ -838,14 +981,25 @@ public final class MainActivity extends Activity {
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
 
         Uri uri = data.getData();
-        if (requestCode == REQUEST_CREATE_REPORT) {
+        if (requestCode == REQUEST_CREATE_REPORT || requestCode == 704) {
             try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
                 if (output == null) throw new IOException("The selected document provider returned no output stream");
-                output.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                String content = requestCode == 704 ? buildSummaryReport() : report;
+                output.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 output.flush();
-                Toast.makeText(this, "Relatório TXT salvo.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, requestCode == 704 ? "Resumo curto salvo." : "Relatório completo salvo.",
+                        Toast.LENGTH_LONG).show();
             } catch (Throwable error) {
                 Toast.makeText(this, "Falha ao salvar TXT: " + describe(error),
+                        Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == 703) {
+            try {
+                writeSplitReportZip(uri);
+                Toast.makeText(this, "Pacote ZIP com resumo e partes do relatório salvo.",
+                        Toast.LENGTH_LONG).show();
+            } catch (Throwable error) {
+                Toast.makeText(this, "Falha ao salvar ZIP: " + describe(error),
                         Toast.LENGTH_LONG).show();
             }
         } else if (requestCode == REQUEST_IMPORT_DRIVER) {
