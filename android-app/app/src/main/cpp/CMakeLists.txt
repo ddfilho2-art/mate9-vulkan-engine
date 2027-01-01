@@ -13,6 +13,23 @@ set(R12_VERT_HEADER "${GENERATED_DIR}/r12_texture_vert_spv.h")
 set(R12_FRAG_SPV "${GENERATED_DIR}/r12_texture.frag.spv")
 set(R12_FRAG_HEADER "${GENERATED_DIR}/r12_texture_frag_spv.h")
 
+set(R14_FRAG_SPV "${GENERATED_DIR}/r14_blend.frag.spv")
+set(R14_FRAG_HEADER "${GENERATED_DIR}/r14_blend_frag_spv.h")
+add_custom_command(
+    OUTPUT "${R14_FRAG_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V "${CMAKE_CURRENT_SOURCE_DIR}/shaders/r14_blend.frag" -o "${R14_FRAG_SPV}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/r14_blend.frag"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT "${R14_FRAG_HEADER}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+            --input "${R14_FRAG_SPV}" --output "${R14_FRAG_HEADER}" --symbol mate9_r14_blend_frag_spv
+    DEPENDS "${R14_FRAG_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_spirv.py"
+    VERBATIM
+)
+
+
 add_custom_command(
     OUTPUT "${R12_VERT_SPV}"
     COMMAND "${GLSLANG_VALIDATOR}" -V "${CMAKE_CURRENT_SOURCE_DIR}/shaders/r12_texture.vert" -o "${R12_VERT_SPV}"
@@ -94,7 +111,7 @@ add_custom_command(
 
 add_custom_target(mate9_shader_assets DEPENDS
     "${COMPUTE_HEADER}" "${OFFSCREEN_VERT_HEADER}" "${OFFSCREEN_FRAG_HEADER}"
-    "${R12_VERT_HEADER}" "${R12_FRAG_HEADER}")
+    "${R12_VERT_HEADER}" "${R12_FRAG_HEADER}" "${R14_FRAG_HEADER}")
 
 add_library(mate9vk SHARED native_tests.c)
 add_dependencies(mate9vk mate9_shader_assets)
