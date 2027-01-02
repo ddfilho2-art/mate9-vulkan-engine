@@ -53,6 +53,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mate9-vulkan-engine-r16-integrated
-          path: Mate9_Vulkan_Engine_R15_Depth_Testing.apk
+          path: Mate9_Vulkan_Engine_R16_Integrated.apk
           if-no-files-found: error
           retention-days: 14
