@@ -1,4 +1,4 @@
-name: Build Mate 9 Vulkan Engine R18 constant blend and swapchain APK
+name: Build Mate 9 Vulkan Engine R19 split diagnostic reports APK
 
 on:
   push:
@@ -47,12 +47,12 @@ jobs:
 
       - name: Rename APK for Mate 9 Vulkan Engine
         run: |
-          cp android-app/app/build/outputs/apk/debug/app-debug.apk Mate9_Vulkan_Engine_R18_Integrated.apk
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk Mate9_Vulkan_Engine_R19_Split_Reports.apk
 
       - name: Upload Mate 9 Vulkan Engine R18 APK
         uses: actions/upload-artifact@v4
         with:
-          name: mate9-vulkan-engine-r18-integrated
-          path: Mate9_Vulkan_Engine_R18_Integrated.apk
+          name: mate9-vulkan-engine-r19-split-reports
+          path: Mate9_Vulkan_Engine_R19_Split_Reports.apk
           if-no-files-found: error
           retention-days: 14
