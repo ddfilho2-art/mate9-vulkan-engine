@@ -13052,6 +13052,10 @@ r14_cleanup:
         unmap_memory(device, readback_memory);
     if (offscreen_framebuffer != VK_NULL_HANDLE && destroy_framebuffer)
         destroy_framebuffer(device, offscreen_framebuffer, NULL);
+    if (r18_constant_blend_pipeline != VK_NULL_HANDLE && destroy_pipeline)
+        destroy_pipeline(device, r18_constant_blend_pipeline, NULL);
+    if (r18_inverse_constant_blend_pipeline != VK_NULL_HANDLE && destroy_pipeline)
+        destroy_pipeline(device, r18_inverse_constant_blend_pipeline, NULL);
     if (offscreen_render_pass != VK_NULL_HANDLE && destroy_render_pass)
         destroy_render_pass(device, offscreen_render_pass, NULL);
     if (offscreen_view != VK_NULL_HANDLE && destroy_image_view)
@@ -13082,10 +13086,6 @@ r14_cleanup:
         destroy_buffer(device, staging_buffer, NULL);
     if (staging_memory != VK_NULL_HANDLE && free_memory)
         free_memory(device, staging_memory, NULL);
-    if (r18_constant_blend_pipeline != VK_NULL_HANDLE && destroy_pipeline)
-        destroy_pipeline(device, r18_constant_blend_pipeline, NULL);
-    if (r18_inverse_constant_blend_pipeline != VK_NULL_HANDLE && destroy_pipeline)
-        destroy_pipeline(device, r18_inverse_constant_blend_pipeline, NULL);
     if (graphics_pipeline != VK_NULL_HANDLE && destroy_pipeline)
         destroy_pipeline(device, graphics_pipeline, NULL);
     if (graphics_pipeline_layout != VK_NULL_HANDLE && destroy_pipeline_layout)
@@ -13711,7 +13711,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiDepthReadback(
      * same live Surface and current extent. Real Surface resize/pause/resume
      * recreation remains a separate lifecycle test.
      */
-    uint32_t r18_swapchain_recreate_passes = 0;
     for (uint32_t recreate_index = 0; recreate_index < 2; recreate_index++) {
         VkSwapchainKHR replacement_swapchain = VK_NULL_HANDLE;
         VkSwapchainCreateInfoKHR replacement_info = swapchain_info;
@@ -13727,7 +13726,6 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiDepthReadback(
         VkSwapchainKHR retired_swapchain = swapchain;
         swapchain = replacement_swapchain;
         destroy_swapchain(device, retired_swapchain, NULL);
-        r18_swapchain_recreate_passes++;
         reportf("PASS: R18 oldSwapchain replacement %u/2 created; retired chain destroyed before image acquisition.\n",
                 recreate_index + 1);
     }
