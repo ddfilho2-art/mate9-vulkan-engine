@@ -540,8 +540,11 @@ public final class MainActivity extends Activity {
 
             setTestStatus("consultando Kbase JM / GET_GPUPROPS...");
             tests.append("\nCONSULTA OFICIAL KBASE JM / IDENTIFICAÇÃO DE GPU\n");
+            boolean kbaseProbeAccepted = false;
             try {
-                tests.append(nativeProbeKbase());
+                String kbaseProbeResult = nativeProbeKbase();
+                tests.append(kbaseProbeResult);
+                kbaseProbeAccepted = kbaseProbeResult.contains("KBASE PROBE RESULT: PASS");
             } catch (Throwable error) {
                 tests.append("FAIL: consulta Kbase nativa: ")
                         .append(describe(error)).append('\n');
@@ -558,6 +561,7 @@ public final class MainActivity extends Activity {
                 boolean normalClearCycle2 = false;
                 boolean coreCycle1Accepted = false;
                 boolean coreCycle2Accepted = false;
+                boolean normalClearControlAccepted = false;
                 boolean r14Accepted = false;
                 boolean r15Accepted = false;
                 boolean bufferQueueAccepted = false;
@@ -603,6 +607,7 @@ public final class MainActivity extends Activity {
                     int normalClearPasses = (normalClearCycle1 ? 1 : 0) + (normalClearCycle2 ? 1 : 0);
                     tests.append("NORMAL-IMAGE CmdClearColorImage CONTROL: ")
                             .append(normalClearPasses).append("/2 cycles passed.\n");
+                    normalClearControlAccepted = normalClearPasses == 2;
                     tests.append("\nR17 EXECUTABLE VA / SAME_VA FALLBACK AUDIT\n");
                     tests.append(summarizeExecVaRegions(execVaCycle1Log, execVaCycle2Log));
                 } catch (Throwable error) {
@@ -774,7 +779,10 @@ public final class MainActivity extends Activity {
                     String blend = nativeRunAndroidWsiBlendReadback(driver.getAbsolutePath(), batterySurface, 500);
                     tests.append(blend);
                     boolean blendPass = blend.contains("R14 PIXEL VALIDATION: pass=8 fail=0 total=8")
-                            && blend.contains("presentSuccess=500");
+                            && blend.contains("presentCalls=500")
+                            && blend.contains("presentSuccess=500")
+                            && blend.contains("presentFailures=0")
+                            && blend.contains("completedFrames=500");
                     r14Accepted = blendPass;
                     tests.append(blendPass ? "PASS" : "FAIL")
                             .append(": R17 alpha-blending regression and 500-frame presentation.\n");
@@ -790,7 +798,10 @@ public final class MainActivity extends Activity {
                     String depth = nativeRunAndroidWsiDepthReadback(driver.getAbsolutePath(), batterySurface, 500);
                     tests.append(depth);
                     boolean depthPass = depth.contains("R15 DEPTH PIXEL VALIDATION: pass=3 fail=0 total=3")
-                            && depth.contains("presentSuccess=500");
+                            && depth.contains("presentCalls=500")
+                            && depth.contains("presentSuccess=500")
+                            && depth.contains("presentFailures=0")
+                            && depth.contains("completedFrames=500");
                     r15Accepted = depthPass;
                     tests.append(depthPass ? "PASS" : "FAIL")
                             .append(": R17 depth-testing regression and 500-frame presentation.\n");
@@ -803,14 +814,15 @@ public final class MainActivity extends Activity {
 
             String execVaSummary = summarizeExecVaRegions(execVaCycle1Log, execVaCycle2Log);
             boolean execVaAccepted = execVaSummary.contains("EXEC_VA REGION AUDIT: PASS");
-            boolean r17Accepted = coreCycle1Accepted && coreCycle2Accepted
+            boolean r17Accepted = kbaseProbeAccepted
+                    && coreCycle1Accepted && coreCycle2Accepted && normalClearControlAccepted
                     && ahbPassed == 3 && ahbFailed == 0 && ahbBlocked == 0
                     && ahbReusePassed == 3 && ahbReuseFailed == 0 && ahbReuseBlocked == 0
                     && ahbBlobPassed == 9 && ahbBlobFailed == 0 && ahbBlobBlocked == 0
                     && ownedDmaStressPassed == 3 && rawDmaPassed == 9
                     && bufferQueueAccepted && r14Accepted && r15Accepted && execVaAccepted;
             tests.append(r17Accepted ? "\nR17 INTEGRATED ACCEPTANCE: PASS" : "\nR17 INTEGRATED ACCEPTANCE: FAIL / BLOCKED")
-                    .append(": core PanVK + 3x100 same-AHB reimports + AHB/BLOB/DMA-BUF + executable VA audit + alpha + depth + presentation.\n");
+                    .append(": Kbase UAPI + two core cycles + normal-image clear + 3x100 same-AHB reimports + AHB/BLOB/DMA-BUF + executable VA audit + alpha + depth + presentation.\n");
             tests.append("The custom WSI path still copies AHardwareBuffer pixels through CPU to ANativeWindow; this is not zero-copy Android loader WSI.\n");
 
             } else {
