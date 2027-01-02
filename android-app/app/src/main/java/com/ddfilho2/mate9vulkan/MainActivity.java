@@ -57,6 +57,7 @@ public final class MainActivity extends Activity {
     private static native String nativeRunAndroidWsiTexture(String driverPath, Surface surface, int requestedFrames);
     private static native String nativeRunAndroidWsiTextureReadback(String driverPath, Surface surface, int requestedFrames);
     private static native String nativeRunAndroidWsiBlendReadback(String driverPath, Surface surface, int requestedFrames);
+    private static native String nativeRunAndroidWsiDepthReadback(String driverPath, Surface surface, int requestedFrames);
 
     static {
         System.loadLibrary("mate9vk");
@@ -164,6 +165,7 @@ public final class MainActivity extends Activity {
         addButton(pageContent, "R12: textura Vulkan — upload + sampler + quad (1 / 10 / 100 / 500)", v -> runAndroidWsiTextureTest());
         addButton(pageContent, "R13: GPU readback — validar pixels RGBA + textura (1 / 10 / 100 / 500)", v -> runAndroidWsiTextureReadbackTest());
         addButton(pageContent, "R14: alpha blending — composição RGBA + GPU readback", v -> runAndroidWsiBlendReadbackTest());
+        addButton(pageContent, "R15: depth testing — geometria 3D + oclusão + GPU readback", v -> runAndroidWsiDepthReadbackTest());
         addButton(pageContent, "TESTE R7: DMA-BUF próprio — 12 ciclos / 4 tamanhos", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
         addButton(pageContent, "Salvar resumo curto (TXT)", v -> saveSummaryReport());
@@ -1031,6 +1033,50 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "R14 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
             });
         }, "mate9-r14-alpha-blending").start();
+    }
+
+    private void runAndroidWsiDepthReadbackTest() {
+        if (nativeTestsRunning) {
+            Toast.makeText(this, "Já existe um teste nativo em execução.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        File driver = getImportedDriverFile();
+        if (!driver.isFile()) {
+            Toast.makeText(this, "Importe o driver PanVK R9 antes do teste R15.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Surface current = surfacePreview == null ? null : surfacePreview.getHolder().getSurface();
+        if (!surfaceAvailable || current == null || !current.isValid()) {
+            Toast.makeText(this, "Mantenha o aplicativo em primeiro plano até a SurfaceView ficar pronta.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        final Surface surface = current;
+        nativeTestsRunning = true;
+        if (statusView != null) statusView.setText("Status: R15 enviando textura, criando sampler/descriptors e desenhando o quad...");
+        Toast.makeText(this, "R15: upload de textura + sampler + descriptor set + amostragem no shader + leitura numérica da GPU (até 500 quadros).",
+                Toast.LENGTH_LONG).show();
+        new Thread(() -> {
+            String result;
+            try {
+                result = nativeRunAndroidWsiDepthReadback(driver.getAbsolutePath(), surface, 500);
+                result += "\nJava Surface valid after R15: " + surface.isValid() + "\n";
+                result += "SurfaceView lifecycle: available=" + surfaceAvailable
+                        + "; size=" + surfaceWidth + "x" + surfaceHeight + "\n";
+            } catch (Throwable error) {
+                result = "FAIL: R15 Android Vulkan depth JNI: " + describe(error) + "\n";
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                appendReport("\n\n============================================================\n");
+                appendReport("R15 ANDROID VULKAN TEXTURE SAMPLING TEST\n");
+                appendReport("============================================================\n");
+                appendReport(finalResult);
+                nativeTestsRunning = false;
+                if (statusView != null) statusView.setText("Status: R15 concluído; confira readback numérico, pixels RGBA e apresentação.");
+                Toast.makeText(this, "R15 concluído. Salve o relatório TXT completo.", Toast.LENGTH_LONG).show();
+            });
+        }, "mate9-r15-depth-testing").start();
     }
 
     private void runAndroidWsiAudit() {
