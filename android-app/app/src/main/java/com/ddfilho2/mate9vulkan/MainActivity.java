@@ -729,7 +729,6 @@ public final class MainActivity extends Activity {
                 } else {
                     tests.append("\nR8 ANDROID WSI CAPABILITY AUDIT: BLOCKED (SurfaceView unavailable).\n");
                 }
-            }
 
             // R16: execute alpha and depth graphics regressions in the same integrated run.
             if (batterySurface != null && batterySurface.isValid()) {
