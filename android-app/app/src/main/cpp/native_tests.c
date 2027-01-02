@@ -3447,8 +3447,11 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
     if (log_len > 0 && (size_t)log_len < sizeof(mesa_log_path)) {
         unlink(mesa_log_path);
         setenv("MESA_LOG_FILE", mesa_log_path, 1);
-        setenv("MESA_LOG_LEVEL", "debug", 1);
-        setenv("PANVK_DEBUG", "startup,trace,cs", 1);
+        /* Production-path audit: trace/cs forces synchronous Kbase submission and
+         * can hide the normal asynchronous path. Keep this battery representative. */
+        setenv("MESA_LOG_LEVEL", "info", 1);
+        setenv("PANVK_DEBUG", "startup", 1);
+        reportf("PANVK_DEBUG effective mode: startup (production path; trace/cs disabled).\n");
     } else {
         mesa_log_path[0] = '\0';
     }
