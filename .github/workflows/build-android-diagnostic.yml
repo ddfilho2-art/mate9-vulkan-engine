@@ -45,10 +45,14 @@ jobs:
         working-directory: android-app
         run: gradle --no-daemon --stacktrace :app:assembleDebug
 
-      - name: Upload diagnostic APK
+      - name: Rename APK for Mate 9 Vulkan Engine
+        run: |
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk Mate9_Vulkan_Engine_R14_1_Alpha_Blending.apk
+
+      - name: Upload Mate 9 Vulkan Engine R14.1 APK
         uses: actions/upload-artifact@v4
         with:
-          name: mate9-vulkan-diagnostics-apk
-          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          name: mate9-vulkan-engine-r14-1-alpha-blending
+          path: Mate9_Vulkan_Engine_R14_1_Alpha_Blending.apk
           if-no-files-found: error
           retention-days: 14
