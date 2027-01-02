@@ -648,7 +648,155 @@ done:
     if(pool!=VK_NULL_HANDLE) destroy_pool(device,pool,NULL);
     if(readback_buffer!=VK_NULL_HANDLE) destroy_buffer(device,readback_buffer,NULL);
     if(readback_memory!=VK_NULL_HANDLE) free_memory(device,readback_memory,NULL);
-    return staging_ok;
+    return staging_ok && ahb_cpu_ok;
+}
+
+
+/* Re-import one unchanged Android allocation through fresh Vulkan image/memory
+ * objects. The AHardwareBuffer itself is never replaced or released in this loop. */
+static int
+run_ahb_same_object_reimport_stress(
+        VkDevice device, PFN_vkGetDeviceProcAddr gdpa,
+        VkPhysicalDevice physical,
+        PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties,
+        PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_ahb_properties,
+        PFN_vkCreateImage create_image, PFN_vkDestroyImage destroy_image,
+        PFN_vkGetImageMemoryRequirements get_image_memory_requirements,
+        PFN_vkAllocateMemory allocate_memory,
+        PFN_vkBindImageMemory bind_image_memory,
+        PFN_vkFreeMemory free_memory, PFN_vkDeviceWaitIdle wait_idle,
+        const VkImageCreateInfo *image_info, AHardwareBuffer *ahb,
+        const AHardwareBuffer_Desc *desc, uint32_t queue_family,
+        uint32_t cycles)
+{
+    if (!device || !gdpa || !physical || !get_memory_properties
+            || !get_ahb_properties || !create_image || !destroy_image
+            || !get_image_memory_requirements || !allocate_memory
+            || !bind_image_memory || !free_memory || !wait_idle
+            || !image_info || !ahb || !desc || cycles == 0) {
+        reportf("BLOCKED: AHB same-object reimport prerequisites are incomplete.\n");
+        reportf("AHB SAME-OBJECT REIMPORT RESULT: BLOCKED\n");
+        return 0;
+    }
+
+    uint32_t completed = 0;
+    uint32_t gpu_checkpoints = 0;
+    const uint32_t expected_checkpoints = 1u + cycles / 25u;
+    uint32_t failed_cycle = 0;
+    reportf("\nAHB SAME-OBJECT REIMPORT STRESS: %u fresh VkImage/VkDeviceMemory import lifecycles on one unchanged AHardwareBuffer.\n",
+            cycles);
+
+    for (uint32_t cycle = 0; cycle < cycles; cycle++) {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        int cycle_ok = 1;
+        VkAndroidHardwareBufferPropertiesANDROID properties = {
+            .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
+        };
+        VkResult vr = get_ahb_properties(device, ahb, &properties);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: same-AHB reimport cycle %u property query: %s (%d).\n",
+                    cycle + 1, vk_result_name(vr), vr);
+            cycle_ok = 0;
+        }
+
+        if (cycle_ok) {
+            vr = create_image(device, image_info, NULL, &image);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: same-AHB reimport cycle %u vkCreateImage: %s (%d).\n",
+                        cycle + 1, vk_result_name(vr), vr);
+                cycle_ok = 0;
+            }
+        }
+
+        uint32_t memory_type = UINT32_MAX;
+        VkMemoryRequirements requirements = {0};
+        if (cycle_ok) {
+            get_image_memory_requirements(device, image, &requirements);
+            const uint32_t compatible = requirements.memoryTypeBits & properties.memoryTypeBits;
+            for (uint32_t i = 0; i < 32; i++) {
+                if (compatible & (1u << i)) {
+                    memory_type = i;
+                    break;
+                }
+            }
+            if (memory_type == UINT32_MAX || properties.allocationSize < requirements.size) {
+                reportf("FAIL: same-AHB reimport cycle %u incompatible memory type/size (req=0x%x AHB=0x%x alloc=%llu reqSize=%llu).\n",
+                        cycle + 1, requirements.memoryTypeBits, properties.memoryTypeBits,
+                        (unsigned long long)properties.allocationSize,
+                        (unsigned long long)requirements.size);
+                cycle_ok = 0;
+            }
+        }
+
+        if (cycle_ok) {
+            VkImportAndroidHardwareBufferInfoANDROID import_info = {
+                .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+                .buffer = ahb,
+            };
+            VkMemoryDedicatedAllocateInfo dedicated_info = {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+                .pNext = &import_info,
+                .image = image,
+            };
+            VkMemoryAllocateInfo allocation_info = {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                .pNext = &dedicated_info,
+                .allocationSize = properties.allocationSize,
+                .memoryTypeIndex = memory_type,
+            };
+            vr = allocate_memory(device, &allocation_info, NULL, &memory);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: same-AHB reimport cycle %u vkAllocateMemory: %s (%d).\n",
+                        cycle + 1, vk_result_name(vr), vr);
+                cycle_ok = 0;
+            }
+        }
+
+        if (cycle_ok) {
+            vr = bind_image_memory(device, image, memory, 0);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: same-AHB reimport cycle %u vkBindImageMemory: %s (%d).\n",
+                        cycle + 1, vk_result_name(vr), vr);
+                cycle_ok = 0;
+            }
+        }
+
+        if (cycle_ok && (cycle == 0 || ((cycle + 1u) % 25u) == 0u)) {
+            if (run_ahb_gpu_write_readback(device, gdpa, physical,
+                    get_memory_properties, image, ahb, desc, queue_family)) {
+                gpu_checkpoints++;
+                reportf("PASS: same-AHB GPU/readback checkpoint %u/%u after reimport cycle %u.\n",
+                        gpu_checkpoints, expected_checkpoints, cycle + 1);
+            } else {
+                reportf("FAIL: same-AHB GPU/readback checkpoint %u after reimport cycle %u.\n",
+                        gpu_checkpoints + 1, cycle + 1);
+                cycle_ok = 0;
+            }
+        }
+
+        vr = wait_idle(device);
+        if (vr != VK_SUCCESS) {
+            reportf("FAIL: same-AHB reimport cycle %u vkDeviceWaitIdle: %s (%d).\n",
+                    cycle + 1, vk_result_name(vr), vr);
+            cycle_ok = 0;
+        }
+        if (image != VK_NULL_HANDLE) destroy_image(device, image, NULL);
+        if (memory != VK_NULL_HANDLE) free_memory(device, memory, NULL);
+
+        if (!cycle_ok) {
+            failed_cycle = cycle + 1;
+            break;
+        }
+        completed++;
+    }
+
+    reportf("AHB SAME-OBJECT REIMPORT SUMMARY: %u/%u imports completed; GPU/readback checkpoints=%u/%u; failedCycle=%u.\n",
+            completed, cycles, gpu_checkpoints, expected_checkpoints, failed_cycle);
+    const int passed = completed == cycles && gpu_checkpoints == expected_checkpoints;
+    reportf("AHB SAME-OBJECT REIMPORT RESULT: %s (same Android Hardware Buffer reused; no replacement allocation between cycles).\n",
+            passed ? "PASS" : "FAIL");
+    return passed;
 }
 
 struct mate9_native_handle_view {
@@ -3971,6 +4119,21 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeProbeAhb(
         goto ahb_probe_cleanup;
     }
     reportf("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS (GPU writes verified through ordinary Vulkan staging buffer).\n");
+    if (device_wait_idle) (void)device_wait_idle(device);
+    if (image != VK_NULL_HANDLE) {
+        destroy_image(device, image, NULL);
+        image = VK_NULL_HANDLE;
+    }
+    if (image_memory != VK_NULL_HANDLE) {
+        free_memory(device, image_memory, NULL);
+        image_memory = VK_NULL_HANDLE;
+    }
+    (void)run_ahb_same_object_reimport_stress(
+            device, get_device_proc_addr, physicals[0], get_memory_properties,
+            get_ahb_properties, create_image, destroy_image,
+            get_image_memory_requirements, allocate_memory, bind_image_memory,
+            free_memory, device_wait_idle, &image_info, ahb, &actual_desc,
+            queue_family, 100);
 
 ahb_probe_cleanup:
     if (device_created && device_wait_idle) device_wait_idle(device);

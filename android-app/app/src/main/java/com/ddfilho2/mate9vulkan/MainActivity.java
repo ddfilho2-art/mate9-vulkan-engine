@@ -157,7 +157,7 @@ public final class MainActivity extends Activity {
 
         addButton(pageContent, "Atualizar informações", v -> refresh());
         addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
-        addButton(pageContent, "R16: BATERIA INTEGRADA — memória + compute + alpha + depth + apresentação (500 quadros)", v -> runSelfTests());
+        addButton(pageContent, "R17: BATERIA INTEGRADA — estabilidade AHB + compute + alpha + depth + apresentação", v -> runSelfTests());
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
         addButton(pageContent, "R8: auditar WSI Vulkan Android (Surface / Swapchain)", v -> runAndroidWsiAudit());
         addButton(pageContent, "R10: swapchain Vulkan — apresentar 1 / 10 / 100 / 500 quadros", v -> runAndroidWsiPresentTest());
@@ -556,12 +556,20 @@ public final class MainActivity extends Activity {
                 long stabilityStartNanos = System.nanoTime();
                 boolean normalClearCycle1 = false;
                 boolean normalClearCycle2 = false;
+                boolean coreCycle1Accepted = false;
+                boolean coreCycle2Accepted = false;
+                boolean r14Accepted = false;
+                boolean r15Accepted = false;
+                boolean bufferQueueAccepted = false;
+                String execVaCycle1Log = "";
+                String execVaCycle2Log = "";
                 try {
                     setTestStatus("PanVK compute + renderização offscreen — ciclo 1/2");
                     String firstCycle = nativeRunPanvkTests(driver.getAbsolutePath(), null, 0);
                     tests.append("\n--- PANVK INITIALIZATION CYCLE 1/2 ---\n");
                     tests.append(firstCycle);
                     normalClearCycle1 = firstCycle.contains("PASS: normal-image CmdClearColorImage readback matched RGBA=(255,0,255,255) at 5/5 sample pixels.");
+                    execVaCycle1Log = readFileTail(new File(driver.getAbsolutePath() + ".mesa.log"), 512 * 1024);
 
                     boolean firstCyclePass =
                             firstCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
@@ -570,6 +578,7 @@ public final class MainActivity extends Activity {
                             && firstCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
                             && !firstCycle.contains("VK_ERROR_DEVICE_LOST")
                             && !firstCycle.contains("MEM_FREE(");
+                    coreCycle1Accepted = firstCyclePass;
 
                     if (firstCyclePass) {
                         setTestStatus("PanVK compute + renderização offscreen — ciclo 2/2");
@@ -577,6 +586,7 @@ public final class MainActivity extends Activity {
                         tests.append("\n--- PANVK INITIALIZATION CYCLE 2/2 (REOPEN / CLEANUP) ---\n");
                         tests.append(secondCycle);
                         normalClearCycle2 = secondCycle.contains("PASS: normal-image CmdClearColorImage readback matched RGBA=(255,0,255,255) at 5/5 sample pixels.");
+                        execVaCycle2Log = readFileTail(new File(driver.getAbsolutePath() + ".mesa.log"), 512 * 1024);
                         boolean secondCyclePass =
                                 secondCycle.contains("PASS: compute command submitted and fence signalled 300/300 times.")
                                 && secondCycle.contains("PASS: GPU compute shader wrote the exact expected value.")
@@ -584,6 +594,7 @@ public final class MainActivity extends Activity {
                                 && secondCycle.contains("PASS: offscreen triangle rendered; center and background pixels matched.")
                                 && !secondCycle.contains("VK_ERROR_DEVICE_LOST")
                                 && !secondCycle.contains("MEM_FREE(");
+                        coreCycle2Accepted = secondCyclePass;
                         tests.append(secondCyclePass ? "PASS" : "FAIL")
                                 .append(": second PanVK initialization, compute, graphics and cleanup cycle.\n");
                     } else {
@@ -592,6 +603,8 @@ public final class MainActivity extends Activity {
                     int normalClearPasses = (normalClearCycle1 ? 1 : 0) + (normalClearCycle2 ? 1 : 0);
                     tests.append("NORMAL-IMAGE CmdClearColorImage CONTROL: ")
                             .append(normalClearPasses).append("/2 cycles passed.\n");
+                    tests.append("\nR17 EXECUTABLE VA / SAME_VA FALLBACK AUDIT\n");
+                    tests.append(summarizeExecVaRegions(execVaCycle1Log, execVaCycle2Log));
                 } catch (Throwable error) {
                     tests.append("FAIL: chamada JNI do teste Vulkan: ")
                             .append(describe(error)).append('\n');
@@ -604,6 +617,11 @@ public final class MainActivity extends Activity {
                 int ahbPassed = 0;
                 int ahbFailed = 0;
                 int ahbBlocked = 0;
+                int ahbReusePassed = 0;
+                int ahbReuseFailed = 0;
+                int ahbReuseBlocked = 0;
+                int ownedDmaStressPassed = 0;
+                int rawDmaPassed = 0;
                 int ahbBlobPassed = 0;
                 int ahbBlobFailed = 0;
                 int ahbBlobBlocked = 0;
@@ -625,6 +643,11 @@ public final class MainActivity extends Activity {
                     try {
                         String ahbResult = nativeProbeAhb(driver.getAbsolutePath());
                         tests.append(ahbResult);
+                        ahbReusePassed += countOccurrences(ahbResult, "AHB SAME-OBJECT REIMPORT RESULT: PASS");
+                        ahbReuseFailed += countOccurrences(ahbResult, "AHB SAME-OBJECT REIMPORT RESULT: FAIL");
+                        ahbReuseBlocked += countOccurrences(ahbResult, "AHB SAME-OBJECT REIMPORT RESULT: BLOCKED");
+                        ownedDmaStressPassed += countOccurrences(ahbResult, "R7 PANVK-OWNED DMA-BUF STRESS SUMMARY: 12/12 passed; 0 failed; 0 blocked.");
+                        rawDmaPassed += countOccurrences(ahbResult, "RAW DMA-BUF FD CONTROL RESULT: PASS");
                         ahbBlobPassed += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: PASS");
                         ahbBlobFailed += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: FAIL");
                         ahbBlobBlocked += countOccurrences(ahbResult, "AHB BLOB BUFFER CASE RESULT: BLOCKED");
@@ -642,8 +665,12 @@ public final class MainActivity extends Activity {
                             ahbCpuLockFailed++;
                         }
                         boolean cyclePass = ahbResult.contains("AHB IMPORT + GPU ACCESS PROBE RESULT: PASS")
-                                && ahbResult.contains("AHB GPU WRITE/VULKAN READBACK RESULT: PASS");
-                        if (cyclePass) {
+                                && ahbResult.contains("AHB GPU WRITE/VULKAN READBACK RESULT: PASS")
+                                && ahbResult.contains("AHB GPU WRITE/AHB-CPU READBACK RESULT: PASS")
+                                && ahbResult.contains("AHB SAME-OBJECT REIMPORT RESULT: PASS")
+                                && ahbResult.contains("AHB BLOB BUFFER BATTERY SUMMARY: 3/3 passed; 0 failed; 0 blocked.")
+                                && ahbResult.contains("R7 PANVK-OWNED DMA-BUF STRESS SUMMARY: 12/12 passed; 0 failed; 0 blocked.")
+                                && countOccurrences(ahbResult, "RAW DMA-BUF FD CONTROL RESULT: PASS") == 3;                        if (cyclePass) {
                             ahbPassed++;
                             tests.append("PASS: AHB allocation/import/GPU readback cycle ")
                                     .append(cycle).append("/").append(ahbCycles).append(".\n");
@@ -667,6 +694,12 @@ public final class MainActivity extends Activity {
                         .append(ahbFailed).append(" failed; ")
                         .append(ahbBlocked).append(" blocked.\n");
                 tests.append("Each image cycle tests five colors across the full image using an independent Vulkan staging-buffer readback, then compares direct AHardwareBuffer CPU locking.\n");
+                tests.append("AHB SAME-OBJECT REIMPORT: ").append(ahbReusePassed)
+                        .append(" pass / ").append(ahbReuseFailed).append(" fail / ")
+                        .append(ahbReuseBlocked).append(" blocked (target 3 objects x 100 fresh import lifecycles).\n");
+                tests.append("PanVK-owned DMA-BUF stress batteries: ").append(ownedDmaStressPassed)
+                        .append("/3 passed; raw DMA-BUF FD controls: ").append(rawDmaPassed)
+                        .append("/9 passed.\n");
                 tests.append("AHB direct CPU-lock readback: ").append(ahbCpuLockPassed).append("/")
                         .append(ahbCycles).append(" cycles passed; ").append(ahbCpuLockFailed)
                         .append(" failed. This is independent from Vulkan staging readback.\n");
@@ -706,6 +739,7 @@ public final class MainActivity extends Activity {
                         boolean surfacePass = surfaceResult.contains("Surface CPU-copy presentation: 300/300 buffers posted.")
                                 && surfaceResult.contains("PASS: all 300 GPU-rendered readback frames were posted to Android Surface.")
                                 && !surfaceResult.contains("FAIL: Android Surface presentation stopped");
+                        bufferQueueAccepted = surfacePass;
                         tests.append(surfacePass ? "PASS" : "FAIL")
                                 .append(": Android Surface/BufferQueue 300-frame stress.\n");
                     } catch (Throwable error) {
@@ -741,8 +775,9 @@ public final class MainActivity extends Activity {
                     tests.append(blend);
                     boolean blendPass = blend.contains("R14 PIXEL VALIDATION: pass=8 fail=0 total=8")
                             && blend.contains("presentSuccess=500");
+                    r14Accepted = blendPass;
                     tests.append(blendPass ? "PASS" : "FAIL")
-                            .append(": R16 alpha-blending regression and 500-frame presentation.\n");
+                            .append(": R17 alpha-blending regression and 500-frame presentation.\n");
                 } catch (Throwable error) {
                     tests.append("FAIL: R16 alpha-blending regression: ").append(describe(error)).append('\n');
                 }
@@ -756,8 +791,9 @@ public final class MainActivity extends Activity {
                     tests.append(depth);
                     boolean depthPass = depth.contains("R15 DEPTH PIXEL VALIDATION: pass=3 fail=0 total=3")
                             && depth.contains("presentSuccess=500");
+                    r15Accepted = depthPass;
                     tests.append(depthPass ? "PASS" : "FAIL")
-                            .append(": R16 depth-testing regression and 500-frame presentation.\n");
+                            .append(": R17 depth-testing regression and 500-frame presentation.\n");
                 } catch (Throwable error) {
                     tests.append("FAIL: R16 depth-testing regression: ").append(describe(error)).append('\n');
                 }
@@ -765,8 +801,16 @@ public final class MainActivity extends Activity {
                 tests.append("\nR16 GRAPHICS REGRESSION: BLOCKED (SurfaceView unavailable).\n");
             }
 
-            tests.append("\nR16 INTEGRATED ACCEPTANCE: core PanVK + AHB/DMA-BUF memory battery + alpha blending + depth readback + graphics presentation.\n");
-            tests.append("The custom WSI path still copies AHardwareBuffer pixels through CPU to ANativeWindow; this is not zero-copy Android loader WSI.\n");
+            String execVaSummary = summarizeExecVaRegions(execVaCycle1Log, execVaCycle2Log);
+            boolean execVaAccepted = execVaSummary.contains("EXEC_VA REGION AUDIT: PASS");
+            boolean r17Accepted = coreCycle1Accepted && coreCycle2Accepted
+                    && ahbPassed == 3 && ahbFailed == 0 && ahbBlocked == 0
+                    && ahbReusePassed == 3 && ahbReuseFailed == 0 && ahbReuseBlocked == 0
+                    && ahbBlobPassed == 9 && ahbBlobFailed == 0 && ahbBlobBlocked == 0
+                    && ownedDmaStressPassed == 3 && rawDmaPassed == 9
+                    && bufferQueueAccepted && r14Accepted && r15Accepted && execVaAccepted;
+            tests.append(r17Accepted ? "\nR17 INTEGRATED ACCEPTANCE: PASS" : "\nR17 INTEGRATED ACCEPTANCE: FAIL / BLOCKED")
+                    .append(": core PanVK + 3x100 same-AHB reimports + AHB/BLOB/DMA-BUF + executable VA audit + alpha + depth + presentation.\n");            tests.append("The custom WSI path still copies AHardwareBuffer pixels through CPU to ANativeWindow; this is not zero-copy Android loader WSI.\n");
 
             } else {
                 tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
@@ -774,19 +818,83 @@ public final class MainActivity extends Activity {
             }
 
             tests.append("\nPRÓXIMAS ETAPAS APÓS ESTA BATERIA\n");
-            tests.append("PENDENTE: VK_KHR_android_surface / VK_KHR_swapchain real, se as extensões estiverem disponíveis no ICD.\n");
-            tests.append("PENDENTE: recriação de Surface/Swapchain após resize, pausa e retomada.\n");
+            tests.append("PENDENTE: fatores de blending com cor constante e validação numérica por fator.\n");
+            tests.append("PENDENTE: recriação explícita da VkSwapchainKHR via oldSwapchain após resize/pause/resume.\n");
             tests.append("PENDENTE: soak térmico prolongado e baseline de FPS em janela Android real.\n");
             tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
 
             runOnUiThread(() -> {
                 appendReport(tests.toString());
                 nativeTestsRunning = false;
-                if (statusView != null) statusView.setText("R16 concluído: consulte memória, compute, alpha, depth e apresentação no relatório.");
-                Toast.makeText(this, "Bateria completa concluída. Salve o relatório TXT.",
+                if (statusView != null) statusView.setText("R17 concluído: consulte reimportação AHB, VA executável, compute, alpha, depth e apresentação no relatório.");
+                Toast.makeText(this, "Bateria R17 concluída. Salve o relatório TXT.",
                         Toast.LENGTH_LONG).show();
             });
         }, "mate9-engine-selftest").start();
+    }
+
+
+    private static String readFileTail(File file, int maxBytes) {
+        if (file == null || !file.isFile() || maxBytes <= 0) return "";
+        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            long length = input.length();
+            int amount = (int) Math.min(length, (long) maxBytes);
+            byte[] bytes = new byte[amount];
+            input.seek(Math.max(0L, length - amount));
+            input.readFully(bytes);
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable error) {
+            return "";
+        }
+    }
+
+    private static String summarizeExecVaRegions(String... logs) {
+        List<String> regions = new ArrayList<>();
+        int entries = 0;
+        int sameVa = 0;
+        int execZone = 0;
+        int initRejected = 0;
+        for (String log : logs) {
+            if (log == null || log.isEmpty()) continue;
+            for (String line : log.split("\\r?\\n")) {
+                if (line.contains("MEM_EXEC_INIT failed")) initRejected++;
+                if (!line.contains("Mate9 EXEC_VA ")) continue;
+                entries++;
+                if (line.contains("path=SAME_VA")) sameVa++;
+                if (line.contains("path=EXEC_ZONE")) execZone++;
+                String marker = "region4g=0x";
+                int start = line.indexOf(marker);
+                if (start >= 0) {
+                    start += marker.length();
+                    int end = start;
+                    while (end < line.length()
+                            && Character.digit(line.charAt(end), 16) >= 0) end++;
+                    String region = line.substring(start, end).toLowerCase(Locale.ROOT);
+                    if (!region.isEmpty() && !regions.contains(region)) regions.add(region);
+                }
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        if (entries == 0 || regions.isEmpty()) {
+            out.append("EXEC_VA REGION AUDIT: BLOCKED (R17 driver instrumentation unavailable in the captured core logs).\n");
+        } else if (regions.size() == 1) {
+            out.append("EXEC_VA REGION AUDIT: PASS (").append(entries)
+                    .append(" allocations observed in one 4-GiB region 0x")
+                    .append(regions.get(0)).append("; SAME_VA=").append(sameVa)
+                    .append("; EXEC_ZONE=").append(execZone)
+                    .append("). This is an observation of captured allocations, not a guarantee for future allocations.\n");
+        } else {
+            out.append("EXEC_VA REGION AUDIT: FAIL (").append(regions.size())
+                    .append(" distinct 4-GiB regions observed: ").append(regions.toString())
+                    .append("; SAME_VA=").append(sameVa).append("; EXEC_ZONE=").append(execZone).append(").\n");
+        }
+        if (initRejected > 0) {
+            out.append("MEM_EXEC_INIT remains rejected in ").append(initRejected)
+                    .append(" captured log records; SAME_VA is still a fallback, not a successful MEM_EXEC_INIT implementation.\n");
+        } else if (entries > 0) {
+            out.append("MEM_EXEC_INIT rejection was not present in the captured core log tails.\n");
+        }
+        return out.toString();
     }
 
     private static int countOccurrences(String value, String token) {

@@ -1,4 +1,4 @@
-name: Build PanVK driver for Android 9
+name: Build PanVK R17 driver for Android 9 / Mate 9
 
 on:
   push:
@@ -123,7 +123,7 @@ jobs:
       - name: Upload API 28 PanVK package and manifest
         uses: actions/upload-artifact@v4
         with:
-          name: mate9-panvk-api28-arm64
+          name: mate9-panvk-api28-arm64-r17
           path: out/panvk-api28/*
           if-no-files-found: error
           retention-days: 21

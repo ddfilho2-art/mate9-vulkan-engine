@@ -1,4 +1,4 @@
-name: Build Mate 9 diagnostic APK
+name: Build Mate 9 Vulkan Engine R17 integrated APK
 
 on:
   push:
@@ -47,12 +47,12 @@ jobs:
 
       - name: Rename APK for Mate 9 Vulkan Engine
         run: |
-          cp android-app/app/build/outputs/apk/debug/app-debug.apk Mate9_Vulkan_Engine_R16_Integrated.apk
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk Mate9_Vulkan_Engine_R17_Integrated.apk
 
-      - name: Upload Mate 9 Vulkan Engine R16 APK
+      - name: Upload Mate 9 Vulkan Engine R17 APK
         uses: actions/upload-artifact@v4
         with:
-          name: mate9-vulkan-engine-r16-integrated
-          path: Mate9_Vulkan_Engine_R16_Integrated.apk
+          name: mate9-vulkan-engine-r17-integrated
+          path: Mate9_Vulkan_Engine_R17_Integrated.apk
           if-no-files-found: error
           retention-days: 14

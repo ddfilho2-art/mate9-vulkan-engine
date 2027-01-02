@@ -333,6 +333,31 @@ path.write_text(source, encoding="utf-8")
 print("Patched Kbase executable BO handling: SAME_VA cookies are mapped and released by munmap.")
 PY
 
+# R17: log the 4-GiB region used by each GPU-executable BO allocation.
+# Observational only: no address relocation and no override of the kernel's SAME_VA response.
+python3 - "$PANVK_DIR/src/panfrost/lib/kmod/kbase_kmod.c" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+needle = """   pan_kmod_bo_init(&bo->base, dev, exclusive_vm, pages * 4096, flags,
+                     p_atomic_inc_return(&kbase_dev->next_handle));"""
+replacement = """   if (exec) {
+      mesa_logi("kbase: Mate9 EXEC_VA path=%s gpu_va=0x%" PRIx64
+                " size=%" PRIu64 " region4g=0x%" PRIx64,
+                bo->exec ? "EXEC_ZONE" : "SAME_VA",
+                bo->gpu_va, pages * 4096, bo->gpu_va >> 32);
+   }
+   pan_kmod_bo_init(&bo->base, dev, exclusive_vm, pages * 4096, flags,
+                     p_atomic_inc_return(&kbase_dev->next_handle));"""
+if source.count(needle) != 1:
+    raise SystemExit("Could not locate unique Kbase BO initialization point for R17 EXEC_VA logging.")
+source = source.replace(needle, replacement, 1)
+path.write_text(source, encoding="utf-8")
+print("Added R17 executable-VA region diagnostics.")
+PY
+
 # Mate 9 / Kbase UAPI 11.10: diagnose and temporarily force an external DMA-BUF
 # mapping only when MEM_QUERY says the imported region has zero committed pages.
 # The query uses the mmap return value (the SAME_VA GPU address), never the cookie.
