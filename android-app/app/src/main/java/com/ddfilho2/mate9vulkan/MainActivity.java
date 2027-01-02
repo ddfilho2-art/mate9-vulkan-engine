@@ -157,7 +157,7 @@ public final class MainActivity extends Activity {
 
         addButton(pageContent, "Atualizar informações", v -> refresh());
         addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
-        addButton(pageContent, "BATERIA COMPLETA 4: Kbase + PanVK + AHB BLOB + Surface 300 frames", v -> runSelfTests());
+        addButton(pageContent, "R16: BATERIA INTEGRADA — memória + compute + alpha + depth + apresentação (500 quadros)", v -> runSelfTests());
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
         addButton(pageContent, "R8: auditar WSI Vulkan Android (Surface / Swapchain)", v -> runAndroidWsiAudit());
         addButton(pageContent, "R10: swapchain Vulkan — apresentar 1 / 10 / 100 / 500 quadros", v -> runAndroidWsiPresentTest());
@@ -729,6 +729,46 @@ public final class MainActivity extends Activity {
                 } else {
                     tests.append("\nR8 ANDROID WSI CAPABILITY AUDIT: BLOCKED (SurfaceView unavailable).\n");
                 }
+            }
+
+            // R16: execute alpha and depth graphics regressions in the same integrated run.
+            if (batterySurface != null && batterySurface.isValid()) {
+                setTestStatus("R16 alpha blending — 500 apresentações + readback");
+                tests.append("\n\n============================================================\n");
+                tests.append("R16 GRAPHICS REGRESSION — R14 ALPHA BLENDING\n");
+                tests.append("============================================================\n");
+                try {
+                    String blend = nativeRunAndroidWsiBlendReadback(driver.getAbsolutePath(), batterySurface, 500);
+                    tests.append(blend);
+                    boolean blendPass = blend.contains("R14 PIXEL VALIDATION: pass=8 fail=0 total=8")
+                            && blend.contains("presentSuccess=500");
+                    tests.append(blendPass ? "PASS" : "FAIL")
+                            .append(": R16 alpha-blending regression and 500-frame presentation.\n");
+                } catch (Throwable error) {
+                    tests.append("FAIL: R16 alpha-blending regression: ").append(describe(error)).append('\n');
+                }
+
+                setTestStatus("R16 depth testing — 500 apresentações + readback");
+                tests.append("\n\n============================================================\n");
+                tests.append("R16 GRAPHICS REGRESSION — R15 DEPTH TESTING\n");
+                tests.append("============================================================\n");
+                try {
+                    String depth = nativeRunAndroidWsiDepthReadback(driver.getAbsolutePath(), batterySurface, 500);
+                    tests.append(depth);
+                    boolean depthPass = depth.contains("R15 DEPTH PIXEL VALIDATION: pass=3 fail=0 total=3")
+                            && depth.contains("presentSuccess=500");
+                    tests.append(depthPass ? "PASS" : "FAIL")
+                            .append(": R16 depth-testing regression and 500-frame presentation.\n");
+                } catch (Throwable error) {
+                    tests.append("FAIL: R16 depth-testing regression: ").append(describe(error)).append('\n');
+                }
+            } else {
+                tests.append("\nR16 GRAPHICS REGRESSION: BLOCKED (SurfaceView unavailable).\n");
+            }
+
+            tests.append("\nR16 INTEGRATED ACCEPTANCE: core PanVK + AHB/DMA-BUF memory battery + alpha blending + depth readback + graphics presentation.\n");
+            tests.append("The custom WSI path still copies AHardwareBuffer pixels through CPU to ANativeWindow; this is not zero-copy Android loader WSI.\n");
+
             } else {
                 tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");
                 tests.append("A GPU/EGL do sistema será registrada como referência, mas não contará como aprovação do PanVK.\n");
@@ -743,7 +783,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 appendReport(tests.toString());
                 nativeTestsRunning = false;
-                if (statusView != null) statusView.setText("Status da bateria: concluída. Consulte os resumos RGBA, BLOB e Surface.");
+                if (statusView != null) statusView.setText("R16 concluído: consulte memória, compute, alpha, depth e apresentação no relatório.");
                 Toast.makeText(this, "Bateria completa concluída. Salve o relatório TXT.",
                         Toast.LENGTH_LONG).show();
             });
