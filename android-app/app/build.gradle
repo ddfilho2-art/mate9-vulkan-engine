@@ -30,8 +30,8 @@ android {
     buildTypes {
         debug {
             // Keep earlier probes installed; R14 uses a distinct package id; earlier diagnostic builds remain installed.
-            applicationIdSuffix ".surfaceprobe.r15depth"
-            versionNameSuffix "-r15-depth-testing"
+            applicationIdSuffix ".surfaceprobe.r16integrated"
+            versionNameSuffix "-r16-integrated-engine"
             debuggable true
         }
     }
