@@ -810,7 +810,8 @@ public final class MainActivity extends Activity {
                     && ownedDmaStressPassed == 3 && rawDmaPassed == 9
                     && bufferQueueAccepted && r14Accepted && r15Accepted && execVaAccepted;
             tests.append(r17Accepted ? "\nR17 INTEGRATED ACCEPTANCE: PASS" : "\nR17 INTEGRATED ACCEPTANCE: FAIL / BLOCKED")
-                    .append(": core PanVK + 3x100 same-AHB reimports + AHB/BLOB/DMA-BUF + executable VA audit + alpha + depth + presentation.\n");            tests.append("The custom WSI path still copies AHardwareBuffer pixels through CPU to ANativeWindow; this is not zero-copy Android loader WSI.\n");
+                    .append(": core PanVK + 3x100 same-AHB reimports + AHB/BLOB/DMA-BUF + executable VA audit + alpha + depth + presentation.\n");
+            tests.append("The custom WSI path still copies AHardwareBuffer pixels through CPU to ANativeWindow; this is not zero-copy Android loader WSI.\n");
 
             } else {
                 tests.append("BLOCKED: nenhum driver PanVK foi importado.\n");

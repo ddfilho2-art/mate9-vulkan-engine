@@ -341,19 +341,24 @@ import sys
 
 path = pathlib.Path(sys.argv[1])
 source = path.read_text(encoding="utf-8")
-needle = """   pan_kmod_bo_init(&bo->base, dev, exclusive_vm, pages * 4096, flags,
-                     p_atomic_inc_return(&kbase_dev->next_handle));"""
-replacement = """   if (exec) {
-      mesa_logi("kbase: Mate9 EXEC_VA path=%s gpu_va=0x%" PRIx64
-                " size=%" PRIu64 " region4g=0x%" PRIx64,
-                bo->exec ? "EXEC_ZONE" : "SAME_VA",
-                bo->gpu_va, pages * 4096, bo->gpu_va >> 32);
-   }
-   pan_kmod_bo_init(&bo->base, dev, exclusive_vm, pages * 4096, flags,
-                     p_atomic_inc_return(&kbase_dev->next_handle));"""
-if source.count(needle) != 1:
-    raise SystemExit("Could not locate unique Kbase BO initialization point for R17 EXEC_VA logging.")
-source = source.replace(needle, replacement, 1)
+allocation_marker = "bo->exec = exec && !(req.out.flags & BASE_MEM_SAME_VA);"
+if source.count(allocation_marker) != 1:
+    raise SystemExit("Could not locate unique R17 Kbase executable-allocation branch.")
+branch = source.index(allocation_marker)
+call = source.find("pan_kmod_bo_init(&bo->base", branch)
+if call < 0:
+    raise SystemExit("Could not locate pan_kmod_bo_init after the R17 executable-allocation branch.")
+line_start = source.rfind("\n", 0, call) + 1
+indent = source[line_start:call]
+diagnostic = (
+    indent + "if (exec) {\n"
+    + indent + "   mesa_logi(\"kbase: Mate9 EXEC_VA path=%s gpu_va=0x%\" PRIx64\n"
+    + indent + "             \" size=%\" PRIu64 \" region4g=0x%\" PRIx64,\n"
+    + indent + "             bo->exec ? \"EXEC_ZONE\" : \"SAME_VA\",\n"
+    + indent + "             bo->gpu_va, pages * 4096, bo->gpu_va >> 32);\n"
+    + indent + "}\n"
+)
+source = source[:line_start] + diagnostic + source[line_start:]
 path.write_text(source, encoding="utf-8")
 print("Added R17 executable-VA region diagnostics.")
 PY
