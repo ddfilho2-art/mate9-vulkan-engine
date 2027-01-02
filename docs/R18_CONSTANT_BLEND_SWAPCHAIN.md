@@ -32,8 +32,9 @@ Acceptance:
 
 The R15 depth/presentation path now creates an initial swapchain and then performs two successive replacements on the same live `VkSurfaceKHR` and current extent:
 
-- create replacement with `oldSwapchain` pointing to the currently active swapchain;
-- only after successful creation, retire/destroy the previous swapchain;
+- call `vkCreateSwapchainKHR` with `oldSwapchain` pointing to the currently active swapchain;
+- Vulkan retires the old swapchain as part of that call, even if creation of the replacement fails; on success, the application destroys the retired handle before acquiring images from the replacement;
+- if replacement creation fails, the integrated test stops and cleanup destroys the retired old handle rather than attempting further acquisition;
 - continue image enumeration, view/framebuffer creation, depth readback and 500-frame presentation on the final replacement.
 
 Acceptance:
