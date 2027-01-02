@@ -467,32 +467,27 @@ old_tail = """   *pages_out = pages;
 new_tail = """   bool sticky_mapped = false;
 
    {
-      /* Query with the GPU VA returned by mmap. The MEM_IMPORT gpu_va field is
-       * only the mmap cookie on SAME_VA imports and is not a valid query address. */
+      /* Query with the GPU VA returned by mmap, never the MEM_IMPORT cookie. */
       union kbase_ioctl_mem_query query = {
          .in = {
             .gpu_addr = (uint64_t)(uintptr_t)anchor,
             .query = KBASE_MEM_QUERY_COMMIT_SIZE,
          },
       };
-      bool should_try_sticky = true;
       if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &query)) {
          const int err = errno;
          mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE own=%u gpu_va=0x%" PRIx64
-                   " failed (err=%d); trying STICKY_RESOURCE_MAP anyway",
-                   own, (uint64_t)(uintptr_t)anchor, err);
-      } else {
-         mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after mmap own=%u gpu_va=0x%" PRIx64
-                   " committed_pages=%" PRIu64 " import_pages=%" PRIu64,
-                   own, (uint64_t)(uintptr_t)anchor, query.out.value, pages);
-         should_try_sticky = query.out.value == 0;
-         if (!should_try_sticky)
-            mesa_logi("kbase: DMA-BUF already reports committed pages; "
-                      "STICKY_RESOURCE_MAP not applied (gpu_va=0x%" PRIx64 ")",
-                      (uint64_t)(uintptr_t)anchor);
+                   " failed (err=%d); aborting import", own,
+                   (uint64_t)(uintptr_t)anchor, err);
+         munmap(anchor, pages * 4096);
+         return NULL;
       }
 
-      if (should_try_sticky) {
+      mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after mmap own=%u gpu_va=0x%" PRIx64
+                " committed_pages=%" PRIu64 " import_pages=%" PRIu64,
+                own, (uint64_t)(uintptr_t)anchor, query.out.value, pages);
+
+      if (query.out.value == 0) {
          uint64_t address = (uint64_t)(uintptr_t)anchor;
          struct kbase_ioctl_sticky_resource map = {
             .count = 1,
@@ -501,37 +496,52 @@ new_tail = """   bool sticky_mapped = false;
          if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_STICKY_RESOURCE_MAP, &map)) {
             const int err = errno;
             mesa_loge("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64
-                      " failed (err=%d)", address, err);
-         } else {
-            sticky_mapped = true;
-            mesa_logi("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64 " PASS", address);
-
-            union kbase_ioctl_mem_query after = {
-               .in = {
-                  .gpu_addr = address,
-                  .query = KBASE_MEM_QUERY_COMMIT_SIZE,
-               },
-            };
-            if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &after)) {
-               const int err = errno;
-               mesa_loge("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
-                         " gpu_va=0x%" PRIx64 " failed (err=%d)", address, err);
-            } else {
-               mesa_logi("kbase: DMA-BUF MEM_QUERY_COMMIT_SIZE after STICKY_MAP"
-                         " gpu_va=0x%" PRIx64 " committed_pages=%" PRIu64
-                         " import_pages=%" PRIu64,
-                         address, after.out.value, pages);
-            }
+                      " failed (err=%d); aborting zero-page import", address, err);
+            munmap(anchor, pages * 4096);
+            return NULL;
          }
+
+         sticky_mapped = true;
+         mesa_logi("kbase: STICKY_RESOURCE_MAP gpu_va=0x%" PRIx64 " PASS", address);
+
+         union kbase_ioctl_mem_query after = {
+            .in = {
+               .gpu_addr = address,
+               .query = KBASE_MEM_QUERY_COMMIT_SIZE,
+            },
+         };
+         if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_QUERY, &after) ||
+             after.out.value == 0) {
+            const int err = errno;
+            mesa_loge("kbase: DMA-BUF sticky verification failed gpu_va=0x%" PRIx64
+                      " committed_pages=%" PRIu64 " errno=%d; aborting import",
+                      address, after.out.value, err);
+            struct kbase_ioctl_sticky_resource unmap = {
+               .count = 1,
+               .address = (uint64_t)(uintptr_t)&address,
+            };
+            if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_STICKY_RESOURCE_UNMAP, &unmap))
+               mesa_loge("kbase: STICKY_RESOURCE_UNMAP after failed verification also failed (err=%d)",
+                         errno);
+            munmap(anchor, pages * 4096);
+            return NULL;
+         }
+         mesa_logi("kbase: DMA-BUF sticky verification PASS gpu_va=0x%" PRIx64
+                   " committed_pages=%" PRIu64 " import_pages=%" PRIu64,
+                   address, after.out.value, pages);
+      } else {
+         mesa_logi("kbase: DMA-BUF already has committed pages; sticky map not required");
       }
    }
 
    if (sticky_mapped_out)
       *sticky_mapped_out = sticky_mapped;
    *pages_out = pages;
-   mesa_logi("kbase: R3 dma-buf import mapped fd=%d anchor=%p gpu_va=0x%" PRIx64
-             " pages=%" PRIu64 " mapped_bytes=%" PRIu64 " requested_bytes=%" PRIu64,
-             fd, anchor, (uint64_t)(uintptr_t)anchor, pages, pages * 4096, size);
+   mesa_logi("kbase: R16 dma-buf import mapped fd=%d anchor=%p gpu_va=0x%" PRIx64
+             " pages=%" PRIu64 " mapped_bytes=%" PRIu64 " requested_bytes=%" PRIu64
+             " sticky_mapped=%u",
+             fd, anchor, (uint64_t)(uintptr_t)anchor, pages, pages * 4096, size,
+             sticky_mapped);
    return anchor;
 }"""
 if source.count(old_tail) != 1:
