@@ -11115,6 +11115,8 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiBlendReadback(
     VkRenderPass graphics_render_pass = VK_NULL_HANDLE;
     VkPipelineLayout graphics_pipeline_layout = VK_NULL_HANDLE;
     VkPipeline graphics_pipeline = VK_NULL_HANDLE;
+    VkPipeline r18_constant_blend_pipeline = VK_NULL_HANDLE;
+    VkPipeline r18_inverse_constant_blend_pipeline = VK_NULL_HANDLE;
     VkShaderModule vertex_shader = VK_NULL_HANDLE;
     VkShaderModule fragment_shader = VK_NULL_HANDLE;
     VkImage texture_image = VK_NULL_HANDLE;
@@ -12414,6 +12416,58 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiBlendReadback(
     }
     reportf("PASS: R14 compatible offscreen render pass/framebuffer created.\n");
 
+    /*
+     * R18 constant-color blend coverage. Keep the R14 SRC_ALPHA pipeline intact;
+     * these two additional immutable pipelines exercise both constant-factor
+     * directions with a non-zero destination clear color.
+     */
+    VkPipelineColorBlendAttachmentState r18_constant_attachment = blend_attachment;
+    r18_constant_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_COLOR;
+    r18_constant_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    r18_constant_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_CONSTANT_ALPHA;
+    r18_constant_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    VkPipelineColorBlendStateCreateInfo r18_constant_blend_state = color_blend;
+    r18_constant_blend_state.pAttachments = &r18_constant_attachment;
+    r18_constant_blend_state.blendConstants[0] = 0.25f;
+    r18_constant_blend_state.blendConstants[1] = 0.50f;
+    r18_constant_blend_state.blendConstants[2] = 0.75f;
+    r18_constant_blend_state.blendConstants[3] = 0.25f;
+    VkGraphicsPipelineCreateInfo r18_constant_pipeline_info = pipeline_info;
+    r18_constant_pipeline_info.pColorBlendState = &r18_constant_blend_state;
+    r18_constant_pipeline_info.renderPass = offscreen_render_pass;
+    vr = create_graphics_pipelines(device, VK_NULL_HANDLE, 1,
+                                   &r18_constant_pipeline_info, NULL,
+                                   &r18_constant_blend_pipeline);
+    if (vr != VK_SUCCESS || r18_constant_blend_pipeline == VK_NULL_HANDLE) {
+        reportf("FAIL: R18 CONSTANT_COLOR pipeline creation: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto r14_cleanup;
+    }
+
+    VkPipelineColorBlendAttachmentState r18_inverse_attachment = blend_attachment;
+    r18_inverse_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    r18_inverse_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_COLOR;
+    r18_inverse_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    r18_inverse_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_CONSTANT_ALPHA;
+    VkPipelineColorBlendStateCreateInfo r18_inverse_blend_state = color_blend;
+    r18_inverse_blend_state.pAttachments = &r18_inverse_attachment;
+    r18_inverse_blend_state.blendConstants[0] = 0.25f;
+    r18_inverse_blend_state.blendConstants[1] = 0.50f;
+    r18_inverse_blend_state.blendConstants[2] = 0.75f;
+    r18_inverse_blend_state.blendConstants[3] = 0.25f;
+    VkGraphicsPipelineCreateInfo r18_inverse_pipeline_info = pipeline_info;
+    r18_inverse_pipeline_info.pColorBlendState = &r18_inverse_blend_state;
+    r18_inverse_pipeline_info.renderPass = offscreen_render_pass;
+    vr = create_graphics_pipelines(device, VK_NULL_HANDLE, 1,
+                                   &r18_inverse_pipeline_info, NULL,
+                                   &r18_inverse_constant_blend_pipeline);
+    if (vr != VK_SUCCESS || r18_inverse_constant_blend_pipeline == VK_NULL_HANDLE) {
+        reportf("FAIL: R18 ONE_MINUS_CONSTANT_COLOR pipeline creation: %s (%d).\n",
+                vk_result_name(vr), vr);
+        goto r14_cleanup;
+    }
+    reportf("PASS: R18 constant-color and inverse-constant blend pipelines created with RGBA blendConstants=(0.25,0.50,0.75,0.25).\n");
+
     VkBufferCreateInfo readback_buffer_info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = readback_bytes,
@@ -12629,6 +12683,194 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiBlendReadback(
     readback_ok = 1;
     reportf("PASS: R14 numerical GPU readback confirms four quadrants and four checker-marker samples.\n");
 
+    /*
+     * R18: render twice into the same offscreen attachment. The non-zero clear
+     * makes both source and destination blend factors observable. Every sampled
+     * pixel is compared against a CPU reference calculation using the Vulkan
+     * blend equation, source texel values and configured blendConstants.
+     */
+    {
+        const uint8_t r18_source_rgb[8][3] = {
+            {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0},
+            {0, 0, 0}, {255, 255, 255}, {255, 255, 255}, {0, 0, 0}
+        };
+        const uint8_t r18_destination_rgba[4] = {64, 96, 128, 192};
+        const float r18_constants[4] = {0.25f, 0.50f, 0.75f, 0.25f};
+        const VkPipeline r18_pipelines[2] = {
+            r18_constant_blend_pipeline, r18_inverse_constant_blend_pipeline
+        };
+        const char *r18_case_names[2] = {
+            "CONSTANT_COLOR / ONE_MINUS_CONSTANT_COLOR",
+            "ONE_MINUS_CONSTANT_COLOR / CONSTANT_COLOR"
+        };
+        uint32_t r18_case_pass[2] = {0, 0};
+        uint32_t r18_case_fail[2] = {0, 0};
+
+        for (uint32_t case_index = 0; case_index < 2; case_index++) {
+            vr = reset_command_buffer(command_buffer, 0);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: R18 blend case %u reset command buffer: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+            vr = begin_command_buffer(command_buffer, &readback_begin);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: R18 blend case %u begin command buffer: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+
+            VkClearValue r18_clear = {
+                .color = { .float32 = {
+                    64.0f / 255.0f, 96.0f / 255.0f,
+                    128.0f / 255.0f, 192.0f / 255.0f
+                } }
+            };
+            VkRenderPassBeginInfo r18_render_begin = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = offscreen_render_pass,
+                .framebuffer = offscreen_framebuffer,
+                .renderArea = { .offset = {0, 0}, .extent = extent },
+                .clearValueCount = 1,
+                .pClearValues = &r18_clear
+            };
+            cmd_begin_render_pass(command_buffer, &r18_render_begin,
+                                  VK_SUBPASS_CONTENTS_INLINE);
+            cmd_bind_pipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              r18_pipelines[case_index]);
+            cmd_bind_descriptor_sets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                     graphics_pipeline_layout, 0, 1,
+                                     &descriptor_set, 0, NULL);
+            cmd_draw(command_buffer, 6, 1, 0, 0);
+            cmd_end_render_pass(command_buffer);
+            cmd_copy_image_to_buffer(command_buffer, offscreen_image,
+                                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                     readback_buffer, 1, &readback_copy);
+            cmd_pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0,
+                                 0, NULL, 1, &readback_host_barrier, 0, NULL);
+            vr = end_command_buffer(command_buffer);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: R18 blend case %u end command buffer: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+
+            vr = reset_fences(device, 1, &submit_fence);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: R18 blend case %u reset fence: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+            VkSubmitInfo r18_submit = {
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .commandBufferCount = 1,
+                .pCommandBuffers = &command_buffer
+            };
+            vr = queue_submit(queue, 1, &r18_submit, submit_fence);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: R18 blend case %u vkQueueSubmit: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+            vr = wait_for_fences(device, 1, &submit_fence, VK_TRUE, 10000000000ULL);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: R18 blend case %u fence wait: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+            vr = queue_wait_idle(queue);
+            if (vr != VK_SUCCESS) {
+                reportf("FAIL: R18 blend case %u queue idle: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+            vr = map_memory(device, readback_memory, 0, VK_WHOLE_SIZE, 0,
+                            &readback_mapped);
+            if (vr != VK_SUCCESS || readback_mapped == NULL) {
+                reportf("FAIL: R18 blend case %u readback map: %s (%d).\n",
+                        case_index + 1, vk_result_name(vr), vr);
+                goto r14_cleanup;
+            }
+            if (!readback_coherent) {
+                VkMappedMemoryRange r18_invalidate = {
+                    .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                    .memory = readback_memory,
+                    .offset = 0,
+                    .size = VK_WHOLE_SIZE
+                };
+                vr = invalidate_mapped_memory_ranges(device, 1, &r18_invalidate);
+                if (vr != VK_SUCCESS) {
+                    reportf("FAIL: R18 blend case %u invalidate readback: %s (%d).\n",
+                            case_index + 1, vk_result_name(vr), vr);
+                    goto r14_cleanup;
+                }
+            }
+
+            const uint8_t *r18_pixels = (const uint8_t *)readback_mapped;
+            for (uint32_t sample = 0; sample < 8; sample++) {
+                uint32_t px = (uint32_t)(((uint64_t)(2u * pixel_checks[sample].texel_x + 1u) *
+                                          extent.width) / (2u * texture_width));
+                uint32_t py = (uint32_t)(((uint64_t)(2u * pixel_checks[sample].texel_y + 1u) *
+                                          extent.height) / (2u * texture_height));
+                if (px >= extent.width) px = extent.width - 1;
+                if (py >= extent.height) py = extent.height - 1;
+                const uint8_t *actual = r18_pixels +
+                    (((VkDeviceSize)py * extent.width + px) * 4u);
+                uint8_t expected[4];
+                for (uint32_t channel = 0; channel < 3; channel++) {
+                    float src = (float)r18_source_rgb[sample][channel] / 255.0f;
+                    float dst = (float)r18_destination_rgba[channel] / 255.0f;
+                    float src_factor = case_index == 0
+                        ? r18_constants[channel] : 1.0f - r18_constants[channel];
+                    float dst_factor = case_index == 0
+                        ? 1.0f - r18_constants[channel] : r18_constants[channel];
+                    float value = src * src_factor + dst * dst_factor;
+                    expected[channel] = (uint8_t)(value * 255.0f + 0.5f);
+                }
+                {
+                    float src_alpha = 0.5f;
+                    float dst_alpha = (float)r18_destination_rgba[3] / 255.0f;
+                    float src_alpha_factor = case_index == 0
+                        ? r18_constants[3] : 1.0f - r18_constants[3];
+                    float dst_alpha_factor = case_index == 0
+                        ? 1.0f - r18_constants[3] : r18_constants[3];
+                    float alpha = src_alpha * src_alpha_factor +
+                                  dst_alpha * dst_alpha_factor;
+                    expected[3] = (uint8_t)(alpha * 255.0f + 0.5f);
+                }
+
+                int sample_ok = 1;
+                for (uint32_t channel = 0; channel < 4; channel++) {
+                    int delta = (int)actual[channel] - (int)expected[channel];
+                    if (delta < 0) delta = -delta;
+                    if (delta > 2) sample_ok = 0;
+                }
+                reportf("%s: R18 blend case %u (%s) sample=%s at (%u,%u) "
+                        "expected=(%u,%u,%u,%u) actual=(%u,%u,%u,%u) tolerance=2.\n",
+                        sample_ok ? "PASS" : "FAIL", case_index + 1,
+                        r18_case_names[case_index], pixel_checks[sample].name, px, py,
+                        expected[0], expected[1], expected[2], expected[3],
+                        actual[0], actual[1], actual[2], actual[3]);
+                if (sample_ok) r18_case_pass[case_index]++;
+                else r18_case_fail[case_index]++;
+            }
+            unmap_memory(device, readback_memory);
+            readback_mapped = NULL;
+            reportf("R18 CONSTANT BLEND CASE %u: pass=%u fail=%u total=%u.\n",
+                    case_index + 1, r18_case_pass[case_index],
+                    r18_case_fail[case_index],
+                    r18_case_pass[case_index] + r18_case_fail[case_index]);
+            if (r18_case_pass[case_index] != 8 || r18_case_fail[case_index] != 0) {
+                reportf("FAIL: R18 constant blend case %u numerical readback mismatch.\n",
+                        case_index + 1);
+                goto r14_cleanup;
+            }
+        }
+
+        reportf("R18 CONSTANT BLEND ACCEPTANCE: PASS (both factor directions, 16/16 numerical pixel checks).\n");
+    }
+
     vr = reset_fences(device, 1, &submit_fence);
     if (vr != VK_SUCCESS) {
         reportf("FAIL: R14 reset fence before presentation tiers: %s (%d).\n", vk_result_name(vr), vr);
@@ -12840,6 +13082,10 @@ r14_cleanup:
         destroy_buffer(device, staging_buffer, NULL);
     if (staging_memory != VK_NULL_HANDLE && free_memory)
         free_memory(device, staging_memory, NULL);
+    if (r18_constant_blend_pipeline != VK_NULL_HANDLE && destroy_pipeline)
+        destroy_pipeline(device, r18_constant_blend_pipeline, NULL);
+    if (r18_inverse_constant_blend_pipeline != VK_NULL_HANDLE && destroy_pipeline)
+        destroy_pipeline(device, r18_inverse_constant_blend_pipeline, NULL);
     if (graphics_pipeline != VK_NULL_HANDLE && destroy_pipeline)
         destroy_pipeline(device, graphics_pipeline, NULL);
     if (graphics_pipeline_layout != VK_NULL_HANDLE && destroy_pipeline_layout)
@@ -13459,6 +13705,33 @@ Java_com_ddfilho2_mate9vulkan_MainActivity_nativeRunAndroidWsiDepthReadback(
             vk_result_name(vr), vr);
     if (vr != VK_SUCCESS || swapchain == VK_NULL_HANDLE)
         goto r15_cleanup;
+
+    /*
+     * R18 validates replacement/retirement ordering with oldSwapchain on the
+     * same live Surface and current extent. Real Surface resize/pause/resume
+     * recreation remains a separate lifecycle test.
+     */
+    uint32_t r18_swapchain_recreate_passes = 0;
+    for (uint32_t recreate_index = 0; recreate_index < 2; recreate_index++) {
+        VkSwapchainKHR replacement_swapchain = VK_NULL_HANDLE;
+        VkSwapchainCreateInfoKHR replacement_info = swapchain_info;
+        replacement_info.oldSwapchain = swapchain;
+        vr = create_swapchain(device, &replacement_info, NULL, &replacement_swapchain);
+        if (vr != VK_SUCCESS || replacement_swapchain == VK_NULL_HANDLE) {
+            reportf("FAIL: R18 oldSwapchain replacement %u: %s (%d).\n",
+                    recreate_index + 1, vk_result_name(vr), vr);
+            if (replacement_swapchain != VK_NULL_HANDLE)
+                destroy_swapchain(device, replacement_swapchain, NULL);
+            goto r15_cleanup;
+        }
+        VkSwapchainKHR retired_swapchain = swapchain;
+        swapchain = replacement_swapchain;
+        destroy_swapchain(device, retired_swapchain, NULL);
+        r18_swapchain_recreate_passes++;
+        reportf("PASS: R18 oldSwapchain replacement %u/2 created; retired chain destroyed before image acquisition.\n",
+                recreate_index + 1);
+    }
+    reportf("R18 SWAPCHAIN RECREATE: PASS (2 oldSwapchain replacements; Surface and extent unchanged).\n");
 
     vr = get_swapchain_images(device, swapchain, &image_count, NULL);
     if (vr != VK_SUCCESS || image_count < caps.minImageCount || image_count > 4) {

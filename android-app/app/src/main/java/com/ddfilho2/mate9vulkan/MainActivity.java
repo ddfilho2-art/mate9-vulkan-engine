@@ -157,7 +157,7 @@ public final class MainActivity extends Activity {
 
         addButton(pageContent, "Atualizar informações", v -> refresh());
         addButton(pageContent, "Importar driver PanVK (.so ou ZIP)", v -> importPanvkDriver());
-        addButton(pageContent, "R17: BATERIA INTEGRADA — estabilidade AHB + compute + alpha + depth + apresentação", v -> runSelfTests());
+        addButton(pageContent, "R18: BATERIA INTEGRADA — R17 + blending constante + recriação swapchain", v -> runSelfTests());
         addButton(pageContent, "Teste isolado: apresentação Android (300 frames)", v -> runSurfacePresentationTest());
         addButton(pageContent, "R8: auditar WSI Vulkan Android (Surface / Swapchain)", v -> runAndroidWsiAudit());
         addButton(pageContent, "R10: swapchain Vulkan — apresentar 1 / 10 / 100 / 500 quadros", v -> runAndroidWsiPresentTest());
@@ -564,6 +564,8 @@ public final class MainActivity extends Activity {
                 boolean normalClearControlAccepted = false;
                 boolean r14Accepted = false;
                 boolean r15Accepted = false;
+                boolean constantBlendAccepted = false;
+                boolean swapchainRecreateAccepted = false;
                 boolean bufferQueueAccepted = false;
                 String execVaCycle1Log = "";
                 String execVaCycle2Log = "";
@@ -778,14 +780,17 @@ public final class MainActivity extends Activity {
                 try {
                     String blend = nativeRunAndroidWsiBlendReadback(driver.getAbsolutePath(), batterySurface, 500);
                     tests.append(blend);
+                    boolean constantBlendPass = blend.contains("R18 CONSTANT BLEND ACCEPTANCE: PASS");
+                    constantBlendAccepted = constantBlendPass;
                     boolean blendPass = blend.contains("R14 PIXEL VALIDATION: pass=8 fail=0 total=8")
                             && blend.contains("presentCalls=500")
                             && blend.contains("presentSuccess=500")
                             && blend.contains("presentFailures=0")
-                            && blend.contains("completedFrames=500");
+                            && blend.contains("completedFrames=500")
+                            && constantBlendPass;
                     r14Accepted = blendPass;
                     tests.append(blendPass ? "PASS" : "FAIL")
-                            .append(": R17 alpha-blending regression and 500-frame presentation.\n");
+                            .append(": R18 alpha + constant-color blending and 500-frame presentation.\n");
                 } catch (Throwable error) {
                     tests.append("FAIL: R16 alpha-blending regression: ").append(describe(error)).append('\n');
                 }
@@ -797,14 +802,16 @@ public final class MainActivity extends Activity {
                 try {
                     String depth = nativeRunAndroidWsiDepthReadback(driver.getAbsolutePath(), batterySurface, 500);
                     tests.append(depth);
+                    swapchainRecreateAccepted = depth.contains("R18 SWAPCHAIN RECREATE: PASS");
                     boolean depthPass = depth.contains("R15 DEPTH PIXEL VALIDATION: pass=3 fail=0 total=3")
                             && depth.contains("presentCalls=500")
                             && depth.contains("presentSuccess=500")
                             && depth.contains("presentFailures=0")
-                            && depth.contains("completedFrames=500");
+                            && depth.contains("completedFrames=500")
+                            && swapchainRecreateAccepted;
                     r15Accepted = depthPass;
                     tests.append(depthPass ? "PASS" : "FAIL")
-                            .append(": R17 depth-testing regression and 500-frame presentation.\n");
+                            .append(": R18 oldSwapchain replacement + depth-testing regression and 500-frame presentation.\n");
                 } catch (Throwable error) {
                     tests.append("FAIL: R16 depth-testing regression: ").append(describe(error)).append('\n');
                 }
@@ -814,15 +821,16 @@ public final class MainActivity extends Activity {
 
             String execVaSummary = summarizeExecVaRegions(execVaCycle1Log, execVaCycle2Log);
             boolean execVaAccepted = execVaSummary.contains("EXEC_VA REGION AUDIT: PASS");
-            boolean r17Accepted = kbaseProbeAccepted
+            boolean r18Accepted = kbaseProbeAccepted
                     && coreCycle1Accepted && coreCycle2Accepted && normalClearControlAccepted
                     && ahbPassed == 3 && ahbFailed == 0 && ahbBlocked == 0
                     && ahbReusePassed == 3 && ahbReuseFailed == 0 && ahbReuseBlocked == 0
                     && ahbBlobPassed == 9 && ahbBlobFailed == 0 && ahbBlobBlocked == 0
                     && ownedDmaStressPassed == 3 && rawDmaPassed == 9
-                    && bufferQueueAccepted && r14Accepted && r15Accepted && execVaAccepted;
-            tests.append(r17Accepted ? "\nR17 INTEGRATED ACCEPTANCE: PASS" : "\nR17 INTEGRATED ACCEPTANCE: FAIL / BLOCKED")
-                    .append(": Kbase UAPI + two core cycles + normal-image clear + 3x100 same-AHB reimports + AHB/BLOB/DMA-BUF + executable VA audit + alpha + depth + presentation.\n");
+                    && bufferQueueAccepted && r14Accepted && r15Accepted && execVaAccepted
+                    && constantBlendAccepted && swapchainRecreateAccepted;
+            tests.append(r18Accepted ? "\nR18 INTEGRATED ACCEPTANCE: PASS" : "\nR18 INTEGRATED ACCEPTANCE: FAIL / BLOCKED")
+                    .append(": todos os gates R17 + dois sentidos de blend constante (16 pixels) + duas recriações oldSwapchain + depth + 500 apresentações.\n");
             tests.append("The custom WSI path still copies AHardwareBuffer pixels through CPU to ANativeWindow; this is not zero-copy Android loader WSI.\n");
 
             } else {
@@ -831,16 +839,17 @@ public final class MainActivity extends Activity {
             }
 
             tests.append("\nPRÓXIMAS ETAPAS APÓS ESTA BATERIA\n");
-            tests.append("PENDENTE: fatores de blending com cor constante e validação numérica por fator.\n");
-            tests.append("PENDENTE: recriação explícita da VkSwapchainKHR via oldSwapchain após resize/pause/resume.\n");
+            tests.append("CONCLUÍDO R18: fatores CONSTANT_COLOR / ONE_MINUS_CONSTANT_COLOR e alpha constantes, ambos os sentidos, 16/16 pixels.\n");
+            tests.append("CONCLUÍDO R18: duas substituições de swapchain via oldSwapchain, sem alterar Surface/resolução.\n");
+            tests.append("PENDENTE: recriação após resize real da Surface e ciclo onPause/onResume; R18 só valida substituição na mesma resolução.\n");
             tests.append("PENDENTE: soak térmico prolongado e baseline de FPS em janela Android real.\n");
             tests.append("Nenhum jogo, emulador ou benchmark externo é necessário para estes testes.\n");
 
             runOnUiThread(() -> {
                 appendReport(tests.toString());
                 nativeTestsRunning = false;
-                if (statusView != null) statusView.setText("R17 concluído: consulte reimportação AHB, VA executável, compute, alpha, depth e apresentação no relatório.");
-                Toast.makeText(this, "Bateria R17 concluída. Salve o relatório TXT.",
+                if (statusView != null) statusView.setText("R18 concluído: consulte os gates R17, blending constante, oldSwapchain, depth e apresentação.");
+                Toast.makeText(this, "Bateria R18 concluída. Salve o relatório TXT.",
                         Toast.LENGTH_LONG).show();
             });
         }, "mate9-engine-selftest").start();
