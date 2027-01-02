@@ -102,7 +102,7 @@ public final class MainActivity extends Activity {
         pageContent.addView(title);
 
         TextView warning = new TextView(this);
-        warning.setText("Diagnóstico local, sem permissões especiais. A consulta Kbase usa somente a negociação JM e a leitura de propriedades oficiais; não submete trabalhos à GPU. Role esta tela para acessar os controles; o botão Salvar relatório TXT permanece fixo abaixo.");
+        warning.setText("Diagnóstico local, sem permissões especiais. A consulta Kbase usa somente a negociação JM e a leitura de propriedades oficiais; não submete trabalhos à GPU. Role esta tela para acessar os controles; o botão Gerar pacote de relatórios separados (ZIP) permanece fixo abaixo.");
         warning.setTextSize(13);
         warning.setPadding(0, dp(8), 0, dp(8));
         pageContent.addView(warning);
@@ -169,7 +169,7 @@ public final class MainActivity extends Activity {
         addButton(pageContent, "TESTE R7: DMA-BUF próprio — 12 ciclos / 4 tamanhos", v -> runAhbImportProbe());
         addButton(pageContent, "Testar abertura do Kbase", v -> testKbase());
         addButton(pageContent, "Salvar resumo curto (TXT)", v -> saveSummaryReport());
-        addButton(pageContent, "Salvar pacote dividido (ZIP)", v -> saveSplitReportZip());
+        addButton(pageContent, "Gerar arquivos separados por grupo de teste (ZIP)", v -> saveSplitReportZip());
         addButton(pageContent, "Copiar relatório", v -> copyReport());
         addButton(pageContent, "Compartilhar relatório", v -> shareReport());
 
@@ -193,8 +193,8 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(240)));
 
         Button saveReportButton = new Button(this);
-        saveReportButton.setText("Salvar relatório completo (TXT)");
-        saveReportButton.setOnClickListener(v -> saveReport());
+        saveReportButton.setText("GERAR RELATÓRIOS SEPARADOS (ZIP)");
+        saveReportButton.setOnClickListener(v -> saveSplitReportZip());
         LinearLayout.LayoutParams saveButtonParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         saveButtonParams.setMargins(dp(12), dp(4), dp(12), dp(8));
@@ -1442,23 +1442,66 @@ public final class MainActivity extends Activity {
         zip.closeEntry();
     }
 
+    private static String classifyReportChunk(String chunk) {
+        String lower = chunk.toLowerCase(Locale.ROOT);
+        if (lower.contains("mesa / panvk internal driver log") || lower.contains("mesa log snapshot")
+                || lower.contains("mesa: warning") || lower.contains("mesa: info")) return "08_LOGS_MESA_PANVK";
+        if (lower.contains("ahardwarebuffer") || lower.contains("ahb ") || lower.contains("dma-buf")
+                || lower.contains("dma_buf") || lower.contains("gpu_data_buffer") || lower.contains("blob gpu"))
+            return "04_AHB_DMABUF_BLOB";
+        if (lower.contains("kbase") || lower.contains("exec_va") || lower.contains("mem_exec_init")
+                || lower.contains("executable va")) return "03_KBASE_EXEC_VA";
+        if (lower.contains("wsi") || lower.contains("swapchain") || lower.contains("surface")
+                || lower.contains("bufferqueue") || lower.contains("presentation") || lower.contains("present test"))
+            return "05_WSI_SURFACE_SWAPCHAIN";
+        if (lower.contains("depth") || lower.contains("blend") || lower.contains("graphics")
+                || lower.contains("texture") || lower.contains("readback") || lower.contains("compute")
+                || lower.contains("pipeline")) return "06_GPU_COMPUTE_GRAPHICS";
+        if (lower.contains("android / build") || lower.contains("cpu details") || lower.contains("memory summary")
+                || lower.contains("selected system") || lower.contains("system egl")
+                || lower.contains("system gpu libraries") || lower.contains("graphics features")
+                || lower.contains("limitations") || lower.contains("selinux")) return "01_DISPOSITIVO_ANDROID";
+        return "99_OUTROS_CONTEXTO";
+    }
+
+    private static java.util.LinkedHashMap<String, StringBuilder> groupReportSections(String source) {
+        java.util.LinkedHashMap<String, StringBuilder> groups = new java.util.LinkedHashMap<>();
+        String[] chunks = source.split("(?m)(?=^={10,}\\s*$)", -1);
+        for (String chunk : chunks) {
+            if (chunk.length() == 0) continue;
+            String key = classifyReportChunk(chunk);
+            StringBuilder target = groups.get(key);
+            if (target == null) { target = new StringBuilder(); groups.put(key, target); }
+            target.append(chunk);
+            if (!chunk.endsWith("\\n")) target.append('\\n');
+        }
+        return groups;
+    }
+
     private void writeSplitReportZip(Uri uri) throws IOException {
         try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
             if (output == null) throw new IOException("O provedor não abriu o arquivo ZIP.");
             try (ZipOutputStream zip = new ZipOutputStream(output)) {
-                addZipTextEntry(zip, "00_RESUMO.txt", buildSummaryReport());
-                addZipTextEntry(zip, "LEIA-ME.txt",
-                        "Mate 9 Vulkan Engine - pacote de diagnóstico dividido\n"
-                        + "Envie primeiro 00_RESUMO.txt.\n"
-                        + "Os arquivos 01_RELATORIO_PARTE_XX.txt contêm o relatório original integral, "
-                        + "em ordem e sem descarte de linhas.\n"
-                        + "Cada parte tem aproximadamente até 120 KiB para facilitar anexos individuais.\n");
-                List<String> parts = splitReportIntoParts(report, 120 * 1024);
-                for (int i = 0; i < parts.size(); i++) {
-                    String name = String.format(Locale.ROOT, "%02d_RELATORIO_PARTE_%02d.txt",
-                            i + 1, i + 1);
-                    addZipTextEntry(zip, name, parts.get(i));
+                java.util.LinkedHashMap<String, StringBuilder> groups = groupReportSections(report);
+                StringBuilder index = new StringBuilder();
+                index.append("MATE 9 VULKAN ENGINE - ARQUIVOS DE RESULTADOS SEPARADOS\\n");
+                index.append("Gerado em: ").append(new Date()).append('\\n');
+                index.append("Dispositivo: ").append(Build.MODEL).append(" / Android ")
+                        .append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\\n");
+                index.append("Relatório integral original preservado em grupos temáticos.\\n\\n");
+                index.append(buildSummaryReport()).append("\\nARQUIVOS DO PACOTE\\n");
+                for (java.util.Map.Entry<String, StringBuilder> entry : groups.entrySet()) {
+                    int bytes = entry.getValue().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                    index.append(entry.getKey()).append(".txt — ").append(bytes).append(" bytes\\n");
                 }
+                addZipTextEntry(zip, "00_INDICE_E_RESUMO.txt", index.toString());
+                addZipTextEntry(zip, "LEIA-ME.txt",
+                        "Envie primeiro 00_INDICE_E_RESUMO.txt.\\n"
+                        + "Depois envie somente o arquivo do grupo relacionado ao problema.\\n"
+                        + "As seções originais são preservadas; nenhum trecho é descartado.\\n"
+                        + "Conteúdo não classificado fica em 99_OUTROS_CONTEXTO.txt.\\n");
+                for (java.util.Map.Entry<String, StringBuilder> entry : groups.entrySet())
+                    addZipTextEntry(zip, entry.getKey() + ".txt", entry.getValue().toString());
                 zip.finish();
             }
         }
