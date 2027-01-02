@@ -1473,7 +1473,7 @@ public final class MainActivity extends Activity {
             StringBuilder target = groups.get(key);
             if (target == null) { target = new StringBuilder(); groups.put(key, target); }
             target.append(chunk);
-            if (!chunk.endsWith("\\n")) target.append('\\n');
+            if (!chunk.endsWith("\n")) target.append('\n');
         }
         return groups;
     }
@@ -1484,22 +1484,22 @@ public final class MainActivity extends Activity {
             try (ZipOutputStream zip = new ZipOutputStream(output)) {
                 java.util.LinkedHashMap<String, StringBuilder> groups = groupReportSections(report);
                 StringBuilder index = new StringBuilder();
-                index.append("MATE 9 VULKAN ENGINE - ARQUIVOS DE RESULTADOS SEPARADOS\\n");
-                index.append("Gerado em: ").append(new Date()).append('\\n');
+                index.append("MATE 9 VULKAN ENGINE - ARQUIVOS DE RESULTADOS SEPARADOS\n");
+                index.append("Gerado em: ").append(new Date()).append('\n');
                 index.append("Dispositivo: ").append(Build.MODEL).append(" / Android ")
-                        .append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\\n");
-                index.append("Relatório integral original preservado em grupos temáticos.\\n\\n");
-                index.append(buildSummaryReport()).append("\\nARQUIVOS DO PACOTE\\n");
+                        .append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+                index.append("Relatório integral original preservado em grupos temáticos.\n\n");
+                index.append(buildSummaryReport()).append("\nARQUIVOS DO PACOTE\n");
                 for (java.util.Map.Entry<String, StringBuilder> entry : groups.entrySet()) {
                     int bytes = entry.getValue().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-                    index.append(entry.getKey()).append(".txt — ").append(bytes).append(" bytes\\n");
+                    index.append(entry.getKey()).append(".txt — ").append(bytes).append(" bytes\n");
                 }
                 addZipTextEntry(zip, "00_INDICE_E_RESUMO.txt", index.toString());
                 addZipTextEntry(zip, "LEIA-ME.txt",
-                        "Envie primeiro 00_INDICE_E_RESUMO.txt.\\n"
-                        + "Depois envie somente o arquivo do grupo relacionado ao problema.\\n"
-                        + "As seções originais são preservadas; nenhum trecho é descartado.\\n"
-                        + "Conteúdo não classificado fica em 99_OUTROS_CONTEXTO.txt.\\n");
+                        "Envie primeiro 00_INDICE_E_RESUMO.txt.\n"
+                        + "Depois envie somente o arquivo do grupo relacionado ao problema.\n"
+                        + "As seções originais são preservadas; nenhum trecho é descartado.\n"
+                        + "Conteúdo não classificado fica em 99_OUTROS_CONTEXTO.txt.\n");
                 for (java.util.Map.Entry<String, StringBuilder> entry : groups.entrySet())
                     addZipTextEntry(zip, entry.getKey() + ".txt", entry.getValue().toString());
                 zip.finish();
